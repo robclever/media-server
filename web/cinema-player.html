@@ -1,0 +1,33 @@
+<section id="player" class="cinema-player" aria-label="Movie player" hidden>
+  <video id="video" preload="metadata" playsinline tabindex="-1"></video>
+  <div class="cinema-topshade" aria-hidden="true"></div><div class="cinema-bottomshade" aria-hidden="true"></div>
+  <div class="cinema-header">
+    <button id="close-player" class="cinema-back" type="button" aria-label="Close player"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 5l-7 7 7 7M7 12h14"/></svg><span>Back to movies</span></button>
+    <span class="cinema-brand"><span class="brand-mark" aria-hidden="true"></span><span>FAMILY <b>CINEMA</b></span></span>
+  </div>
+  <div class="cinema-overlay">
+    <div class="cinema-details"><div><p class="cinema-eyebrow">NOW PLAYING</p><h1 id="playing-title"></h1><p id="resume-message"></p></div><span class="cinema-quality" id="aspect-label">Original aspect</span></div>
+    <p id="playback-status" role="status" aria-live="polite"></p>
+    <p id="playback-error" hidden>This file could not play. Try an MP4 with H.264 video and AAC audio.</p>
+    <div class="cinema-timeline"><span id="elapsed">0:00</span><input type="range" id="seekbar" min="0" max="100" step="0.1" value="0" aria-label="Playback position" disabled><span id="duration">−0:00</span></div>
+    <div class="cinema-tools">
+      <button id="toggle-play" class="cinema-primary" type="button" aria-label="Play"><svg viewBox="0 0 24 24" aria-hidden="true"><path class="cinema-play-icon" d="M7 4l14 8-14 8z" fill="currentColor" stroke="none"/><path class="cinema-pause-icon" d="M7 4h4v16H7zM14 4h4v16h-4z" fill="currentColor" stroke="none" hidden/></svg></button>
+      <button id="seek-back" type="button" aria-label="Back 10 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 4 9M4 4v6h6"/><text x="12" y="15" text-anchor="middle">10</text></svg></button>
+      <button id="seek-forward" type="button" aria-label="Forward 10 seconds"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10a8 8 0 1 0-4 9m4-15v6h-6"/><text x="12" y="15" text-anchor="middle">10</text></svg></button>
+      <button id="mute-video" type="button" aria-label="Mute" aria-pressed="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-4v14l-5-4H3z"/><path class="cinema-volume-waves" d="M16 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/><path class="cinema-muted-icon" d="m16 9 6 6m0-6-6 6" hidden/></svg></button>
+      <input id="volume-video" type="range" min="0" max="1" step="0.05" value="1" aria-label="Volume">
+      <span class="cinema-spacer"></span>
+      <button id="caption-video" type="button" aria-label="Captions" aria-pressed="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 10H8a2 2 0 1 0 0 4h2m8-4h-2a2 2 0 1 0 0 4h2"/></svg></button>
+      <button id="player-settings-toggle" type="button" aria-label="Playback settings" aria-expanded="false" aria-controls="player-settings"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2m10-10 2-2"/><circle cx="12" cy="12" r="7"/></svg></button>
+      <button id="fullscreen" type="button" aria-label="Fullscreen" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H3v5m13-5h5v5m0 8v5h-5m-8 0H3v-5"/></svg></button>
+    </div>
+  </div>
+  <div id="player-settings" class="cinema-settings" hidden aria-label="Playback settings">
+    <div class="cinema-settings-head"><strong>Playback settings</strong><button id="player-settings-close" type="button">Done</button></div>
+    <p id="video-resolution" aria-live="polite">Video resolution: loading…</p>
+    <button id="squeeze-video" type="button" aria-pressed="false" hidden>Squeeze to 4:3</button>
+    <button id="restart" type="button">Restart movie</button>
+    <button id="stream-to-device" type="button" hidden>Stream to device</button>
+    <p id="stream-status" role="status" hidden></p>
+  </div>
+</section>

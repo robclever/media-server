@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""Publish a finished movie to Custom Plex's My Passport library."""
+"""
+
+Publish a finished movie to Custom Plex's My Passport library.
+
+python3 scripts/ripping/publish_movie.py \
+  "output/movie_2026-12-23_10-40-28_mGNL3G/Episode 01 (title 1).mp4" \
+  --name "Mary Poppins.mp4"
+
+"""
 
 from __future__ import annotations
 

@@ -4,7 +4,7 @@ test('movie alphabet sorts titles, combines search, and scrolls on mobile', asyn
   await page.route('**/api/movies', route => route.fulfill({ json: [
     'Zulu', 'apple', 'Arrival', 'Éclair', '2001', 'Bravo'
   ].map((title, id) => ({ id, title, approved: true })) }));
-  await page.goto('/');
+  await page.goto('/desktop');
   await page.getByRole('button', { name: /Baby/ }).click();
   const titles = page.locator('#movies h2');
   const alphabet = page.getByRole('group', { name: 'Filter movies by first letter' });

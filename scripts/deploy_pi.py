@@ -14,7 +14,7 @@ def source_archive_filter(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
     parts = Path(info.name).parts
     if '__pycache__' in parts or info.name.endswith('.pyc') or info.name.endswith('.DS_Store'):
         return None
-    if parts[:3] == ('scripts', 'ripping', 'output'):
+    if parts[:3] in [('scripts', 'ripping', 'output'), ('scripts', 'rip_scripts', 'output')]:
         return None
     return info
 
@@ -25,6 +25,7 @@ def main():
     parser.add_argument('--host', default='rob@192.168.0.73')
     parser.add_argument('--key', type=Path, default=Path.home() / '.ssh/custom_plex_pi')
     parser.add_argument('--directory', default='/home/rob/custom-plex')
+    parser.add_argument('--dockerfile', type=Path, help='Optional alternative Dockerfile for a local recovery build; the canonical project Dockerfile is still deployed.')
     args = parser.parse_args()
     if args.host.startswith('-') or not args.directory.startswith('/'):
         parser.error('Use an SSH host and an absolute deployment directory.')
@@ -37,7 +38,10 @@ def main():
         return subprocess.run(ssh + [shlex.join(command)], check=True, **kwargs)
 
     remote(['bash', '-c', 'test -f "$1/.env" && sudo -n docker info >/dev/null && test "$(uname -m)" = aarch64', 'deploy', args.directory])
-    subprocess.run(['docker', 'build', '--platform', 'linux/arm64', '-t', release, '.'], cwd=root, check=True)
+    build = ['docker', 'build', '--platform', 'linux/arm64', '-t', release]
+    if args.dockerfile:
+        build += ['-f', str(args.dockerfile.resolve())]
+    subprocess.run(build + ['.'], cwd=root, check=True)
     staging = remote(['mktemp', '-d', '/tmp/custom-plex-deploy.XXXXXXXX'], capture_output=True, text=True).stdout.strip()
     try:
         with tempfile.TemporaryDirectory(prefix='custom-plex-deploy-') as temporary:

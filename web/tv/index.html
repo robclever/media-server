@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10171f">
+  <title>Family Cinema TV</title>
+  <link rel="stylesheet" href="/theme.css">
+  <link rel="stylesheet" href="/tv/style.css">
+  <script defer src="/movie-scores.js"></script>
+  <link rel="stylesheet" href="/cinema-player.css">
+  <script defer src="/cinema-player.js"></script>
+  <script defer src="/tv/app.js"></script>
+</head>
+<body>
+  <main id="home" class="screen">
+    <header class="top">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span><div class="brand-text">FAMILY <span>CINEMA</span><small>THE LIVING ROOM COLLECTION</small></div></div>
+      <button id="mobile-menu-toggle" class="menu-toggle" type="button" aria-expanded="false" aria-controls="header-actions"><span class="menu-lines" aria-hidden="true"></span>Menu</button>
+      <div class="tools">
+        <label class="search-label"><span class="sr-only">Search movies</span><span class="search-icon" aria-hidden="true"></span><input id="search" type="search" placeholder="Search movies" autocomplete="off"></label>
+        <div id="header-actions" class="header-actions">
+          <button id="refresh">↻ Refresh</button>
+          <button id="home-fullscreen" hidden>Fullscreen</button>
+          <button id="profile">Parents</button>
+          <button id="forget-device" hidden>Forget login</button>
+          <a id="slideshow-view" class="nav-button" href="/slideshow">Slideshow</a>
+          <a id="desktop-view" class="nav-button" href="/desktop">Desktop &amp; photos</a>
+        </div>
+      </div>
+    </header>
+    <div class="welcome"><span class="eyebrow">NOW SHOWING</span><h1 id="welcome-title">Movie night, together.</h1><p id="status" role="status" aria-live="polite">Connecting to your Family Cinema server…</p></div>
+    <section id="catalog" aria-label="Movie shelf">
+      <div class="shelf-toolbar">
+        <div class="shelf-tabs" role="group" aria-label="Movie selection">
+          <button id="all-titles" aria-pressed="true">All titles</button>
+          <button id="resume-titles" aria-pressed="false">Continue watching</button>
+          <button id="back-folder" hidden>← Back to all titles</button>
+        </div>
+        <div class="shelf-controls" role="group" aria-label="Scroll movies">
+          <span id="shelf-count" aria-live="polite"></span>
+          <button id="shelf-left" aria-label="Previous movies">‹</button>
+          <button id="shelf-right" aria-label="Next movies">›</button>
+        </div>
+      </div>
+      <h2 id="catalog-title" class="sr-only">Family library</h2>
+      <div id="movies" class="tiles" aria-labelledby="catalog-title"></div>
+      <button id="more" hidden>Show more movies</button>
+      <p id="empty" hidden>No movies found.</p>
+    </section>
+    <footer><span>← → Browse movies</span><span>OK Select</span><span>BACK Return</span></footer>
+  </main>
+  <section id="login" class="screen overlay" hidden>
+    <div class="modal"><span class="eyebrow">PARENTS</span><h1>Unlock the full library</h1><p>Your existing Family Cinema password stays on your home server.</p>
+    <form id="login-form"><label>Password<input id="password" type="password" maxlength="1024" required autocomplete="current-password"></label>
+    <label class="remember-device"><input id="remember-device" type="checkbox">Remember Parents login on this device for 30 days</label>
+    <div class="tools"><button id="sign-in" type="submit">Sign in</button><button id="cancel-login" type="button">Cancel</button></div></form>
+    <p id="login-status" role="status"></p></div>
+  </section>
+  <!-- SHARED_CINEMA_PLAYER -->
+</body>
+</html>

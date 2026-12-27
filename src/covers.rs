@@ -2,7 +2,7 @@
 use crate::{ApiResult, App, internal};
 use axum::{
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
@@ -75,6 +75,94 @@ fn normalize(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
     Ok(jpeg)
 }
 
+async fn normalize_upload(bytes: Bytes) -> ApiResult<Vec<u8>> {
+    tokio::task::spawn_blocking(move || normalize(&bytes))
+        .await
+        .map_err(internal)?
+        .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)
+}
+
+#[derive(serde::Deserialize)]
+pub struct FolderCover {
+    name: String,
+}
+
+fn require_folder_editor(app: &App, headers: &HeaderMap) -> ApiResult<()> {
+    if !app.parent(headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    Ok(())
+}
+
+/// Serves folder artwork when the caller can see at least one title in the folder.
+pub async fn get_folder(
+    State(app): State<App>,
+    Query(folder): Query<FolderCover>,
+    headers: HeaderMap,
+) -> ApiResult<Response> {
+    let parent = app.parent(&headers);
+    let jpeg = app
+        .db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT c.jpeg FROM folder_covers c WHERE c.name=?1 AND EXISTS(
+            SELECT 1 FROM movie_folders f JOIN movies m ON m.id=f.movie_id
+            WHERE f.name=c.name AND m.present=1 AND (m.approved=1 OR ?2)
+        )",
+            params![folder.name, parent],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(internal)?
+        .ok_or(StatusCode::NOT_FOUND)?;
+    Ok(response(jpeg))
+}
+
+/// Saves normalized artwork for an existing folder after Parents authorization.
+pub async fn upload_folder(
+    State(app): State<App>,
+    Query(folder): Query<FolderCover>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> ApiResult<StatusCode> {
+    require_folder_editor(&app, &headers)?;
+    let _permit = app.cover_work.acquire().await.map_err(internal)?;
+    let jpeg = normalize_upload(bytes).await?;
+    require_folder_editor(&app, &headers)?;
+    let changed = app
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "INSERT INTO folder_covers(name,jpeg) SELECT ?1,?2 WHERE EXISTS(
+            SELECT 1 FROM movie_folders f JOIN movies m ON m.id=f.movie_id
+            WHERE f.name=?1 AND m.present=1
+        ) ON CONFLICT(name) DO UPDATE SET jpeg=excluded.jpeg",
+            params![folder.name, jpeg],
+        )
+        .map_err(internal)?;
+    if changed == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Removes a folder's uploaded artwork after Parents authorization.
+pub async fn reset_folder(
+    State(app): State<App>,
+    Query(folder): Query<FolderCover>,
+    headers: HeaderMap,
+) -> ApiResult<StatusCode> {
+    require_folder_editor(&app, &headers)?;
+    app.db
+        .lock()
+        .unwrap()
+        .execute("DELETE FROM folder_covers WHERE name=?1", [folder.name])
+        .map_err(internal)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// Accepts a custom cover for a movie visible to the caller.
 ///
 /// Visibility is checked before and after image decoding so an approval revoked
@@ -88,10 +176,7 @@ pub async fn upload(
     location(&app, id, &headers)?;
     // Bound image decoding and frame extraction together on small Raspberry Pis.
     let _permit = app.cover_work.acquire().await.map_err(internal)?;
-    let jpeg = tokio::task::spawn_blocking(move || normalize(&bytes))
-        .await
-        .map_err(internal)?
-        .map_err(|_| StatusCode::UNSUPPORTED_MEDIA_TYPE)?;
+    let jpeg = normalize_upload(bytes).await?;
     location(&app, id, &headers)?;
     save(&app, id, UPLOADED, &jpeg)?;
     Ok(StatusCode::NO_CONTENT)

@@ -1,0 +1,35 @@
+/* Family Cinema design system. Shared by desktop, TV and phone layouts. */
+:root {
+  color-scheme:dark;
+  --font:Arial,Helvetica,sans-serif;
+  --page:#10171f; --panel:#1b2631; --button:#22323e; --button-hover:#2d4550;
+  --field:#17222b; --border:#40535f; --track:#101b22;
+  --text:#dce6ee; --muted:#9fb1bf; --accent:#5bb6ad; --accent-soft:#8ed8d1; --focus:#8ed8d1;
+  --surface:#17212a; --line:#2d3c47; --active:#203941; --active-border:#426669;
+  --poster-start:#293a46; --poster-end:#111a21; --poster-bg:#10181e;
+  --brand-bg:#1c303a; --brand-border:#365662;
+  --danger:#ffd2cb; --danger-border:#9e5c54;
+  accent-color:var(--accent);
+}
+.brand{display:flex;align-items:center;gap:10px;white-space:nowrap}
+.brand-mark{color:var(--accent-soft);background:var(--brand-bg);border:1px solid var(--brand-border);border-radius:10px;width:40px;height:40px;display:flex;align-items:center;justify-content:center;font-size:20px;flex-shrink:0}
+.brand-text{font-size:22px;font-weight:800;letter-spacing:1.8px}
+.brand-text span{color:var(--accent-soft)}
+.brand-text small{display:block;font-size:9px;font-weight:600;letter-spacing:2px;color:var(--muted);margin-top:4px}
+.brand-mark::before{content:'';width:0;height:0;border-top:8px solid transparent;border-bottom:8px solid transparent;border-left:13px solid var(--accent-soft);margin-left:3px}
+
+/* Cached public movie scores, visually distinct from family labels and stars. */
+.movie-score-banner{position:absolute;bottom:0;left:0;right:0;z-index:2;display:flex;align-items:stretch;background:rgba(16,23,31,.96);border-top:1px solid rgba(142,216,209,.65);padding:7px 0 8px;color:var(--text);font-variant-numeric:tabular-nums}
+.movie-score-banner.has-progress{bottom:5px}
+.movie-score-banner .rating-cell{flex:1 1 0;min-width:0;text-align:center;display:flex;flex-direction:column;justify-content:center;gap:3px}
+.movie-score-banner .rating-cell+.rating-cell{border-left:1px solid var(--border)}
+.movie-score-banner small{font-size:clamp(9px,1vw,12px);text-transform:uppercase;letter-spacing:.035em;font-weight:700;color:var(--muted);white-space:nowrap}
+.movie-score-banner strong{font-size:clamp(15px,2vw,23px);line-height:1.1;color:var(--accent-soft);font-weight:800}
+.movie-score-banner strong span{font-size:.54em;color:var(--muted);font-weight:600}
+.movie-score-banner .critics strong{color:var(--text)}
+.mobile-view .movie-score-banner{padding:6px 0}
+.mobile-view .movie-score-banner small,.compact-tv .movie-score-banner small{font-size:9px;letter-spacing:.01em}
+.mobile-view .movie-score-banner strong{font-size:17px}.compact-tv .movie-score-banner strong{font-size:15px}
+.movie .cover{position:relative;overflow:hidden}
+.movie .movie-score-banner small{font-size:10px}
+.movie .movie-score-banner strong{font-size:18px}

@@ -17,7 +17,8 @@ The application assumes a trusted home network. The running server does not prov
 | Photo albums | `src/photos.rs` | Manage album/photo metadata, validate uploads, create previews, move/rename/delete items, and serve stored images. It does not own slideshow behavior. |
 | Slideshow | `src/slideshow.rs` | Migrate selection/preset storage, select albums, build playlists, manage presets, and serve the slideshow controller. |
 | Storage reporting | `src/storage.rs` | Report filesystem capacity while counting each underlying filesystem once. |
-| Movie interface | `web/app.js` | Profiles, login, movie cards, covers, playback, progress events, storage meter, and shared dialogs. |
+| TV interface (default /) | `web/tv/index.html`, `web/tv/app.js`, `web/tv/style.css` | Large remote-focused library, folders, search, playback and shared progress. |
+| Desktop movie interface (/desktop) | `web/app.js` | Profiles, login, movie cards, covers, playback, progress events, storage meter, and shared dialogs. |
 | Slideshow interface | `web/slideshow.js` | Homepage dialog, fresh playlist loading, five-second looping, pause/navigation, timer cleanup, and native fullscreen. |
 | Photo interface | `web/photos.js` | Album browsing, uploads, photo preview, descriptions, renaming, moving, and deletion. |
 | HTML and styles | `web/index.html`, `web/style.css`, `web/controls.css` | Accessible page structure, dialogs, responsive layout, compact controls, and tooltips. |

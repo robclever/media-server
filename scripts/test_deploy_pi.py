@@ -13,6 +13,10 @@ import deploy_pi_remote
 
 class DeploymentTests(unittest.TestCase):
     def test_source_archive_excludes_local_rip_output(self):
+        for folder in ['ripping', 'rip_scripts']:
+            for suffix in ['', '/movie/movie.mp4']:
+                output = tarfile.TarInfo(f'scripts/{folder}/output{suffix}')
+                self.assertIsNone(deploy_pi.source_archive_filter(output))
         output = tarfile.TarInfo('scripts/ripping/output/movie/movie.mp4')
         script = tarfile.TarInfo('scripts/ripping/bluray_rip.py')
         self.assertIsNone(deploy_pi.source_archive_filter(output))
