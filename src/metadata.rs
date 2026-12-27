@@ -52,15 +52,14 @@ fn split_title(title: &str) -> (&str, Option<&str>) {
     let title = title.trim();
     if let Some(prefix) = title.strip_suffix(')').or_else(|| title.strip_suffix(']')) {
         let delimiter = if title.ends_with(')') { '(' } else { '[' };
-        if let Some((name, year)) = prefix.rsplit_once(delimiter) {
-            if year.len() == 4
-                && year
-                    .parse::<u16>()
-                    .is_ok_and(|y| (1888..=2100).contains(&y))
-                && !name.trim().is_empty()
-            {
-                return (name.trim(), Some(year));
-            }
+        if let Some((name, year)) = prefix.rsplit_once(delimiter)
+            && year.len() == 4
+            && year
+                .parse::<u16>()
+                .is_ok_and(|y| (1888..=2100).contains(&y))
+            && !name.trim().is_empty()
+        {
+            return (name.trim(), Some(year));
         }
     }
     (title, None)
