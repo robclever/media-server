@@ -13,6 +13,7 @@ jobs:
         with:
           components: rustfmt, clippy
       - run: python3 -m unittest discover -s scripts -p 'test_deploy_pi.py'
+      - run: python3 -m unittest discover -s scripts -p 'test_install_family_cinema.py'
       - run: python3 -m unittest discover -s scripts/ripping -p 'test_*.py'
       - run: cargo fmt --all -- --check
       - run: cargo clippy --locked --all-targets --all-features -- -D warnings
@@ -51,6 +52,8 @@ jobs:
           python3 scripts/smoke.py
           PLEX_IMAGE=custom-plex:ci python3 scripts/container_check.py
           PLEX_IMAGE=custom-plex:ci python3 scripts/multi_source_check.py
+      - name: Verify fresh installation
+        run: python3 scripts/install_family_cinema.py --test --image custom-plex:ci
       - name: Container logs
         if: always()
         run: docker compose logs --no-color

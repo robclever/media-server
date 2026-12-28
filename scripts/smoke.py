@@ -18,6 +18,9 @@ def request(path, expected=200, body=None):
 
 assert request("/health") == b"ok"
 assert b"Family Cinema" in request("/")
+assert b"Family Cinema" in request("/desktop")
+assert b"slideshow" in request("/slideshow").lower()
+assert request("/cinema-player.js")
 assert json.loads(request("/api/movies")) == []
 assert json.loads(request("/api/session")) == {"parent": False}
 request("/api/scan", 401, b"{}")

@@ -21,40 +21,86 @@ This is a standalone Plex-like application. It does not use official Plex client
 
 Rustdoc is the primary code-reference tool for this project. It understands Rust modules and types directly and is checked by CI. Doxygen is not required.
 
-## Start here for your first test
+## Requirements
 
-- **Try it on this Mac:** follow [Tomorrow's local test](#tomorrows-local-test).
-- **Put it on the Pi now, without GitHub:** follow [Deploy from source](#deploy-from-source-no-published-image-needed), after preparing Docker on the Pi.
-- **Update the existing Pi from this Mac:** run `python3 scripts/deploy_pi.py`; see [Deploy updates from your Mac](#deploy-updates-from-your-mac).
-- **Create photo albums:** see [Photo Album](#photo-album) for uploads and external-drive storage.
-- **Add your movies:** follow [Add movies step by step](#add-movies-step-by-step).
-- **Rip a disc on this Mac:** follow the [DVD and Blu-ray ripping guide](scripts/ripping/README.md).
-- **Deploy a future published release:** use the numbered [Raspberry Pi deployment instructions](#deploy-on-a-raspberry-pi).
+| Component | Required? | What it does |
+| --- | --- | --- |
+| 64-bit host: Linux (AMD64 or ARM64, including a 64-bit Raspberry Pi), or macOS with Docker Desktop | Yes | Runs the media server. The server is supported on Linux containers; the installer is designed for Linux/macOS and is not tested on native Windows. |
+| [Docker Engine + Compose plugin](https://docs.docker.com/engine/install/) or [Docker Desktop](https://docs.docker.com/desktop/) | Yes | Builds and runs the application. Verify `docker info` and `docker compose version` work for your account. Docker access is privileged; use a trusted administrator account. |
+| Python 3.9+ and Git (or a downloaded repository source archive) | Yes for the fresh installer | Runs the setup and deployment tests. The running Docker container does not need a host Python or Git installation. |
+| Storage and your own authorized media | Yes for playback | A mounted, readable folder of compatible videos (MP4/H.264/AAC recommended), and enough local disk for the image, database, covers and photos. An empty movie library is supported. |
+| HTML5 video-capable browser on phone, computer, TV/projector | Yes | No separate Plex account, subscription or TV app is required. Actual playback capabilities depend on the device and codecs. |
+| Internet connection | During installation/build | Downloads base images, Rust dependencies and OS packages, or a published container image. Local playback works offline. |
+| [Tailscale](https://tailscale.com/download) | Optional, recommended for private remote access | Install on the host and authorized client devices, or configure an authorized subnet router. No public port forwarding. A shared tailnet is not required for ordinary local LAN use. |
+| [OMDb API key](https://www.omdbapi.com/apikey.aspx) | Optional, for IMDb audience and Metacritic critic scores | Obtain your own key (free tier subject to provider limits). OMDb supplies IMDb rating and Metascore; no IMDb account, scraping, or IMDb subscription is required. Missing scores never block playback. Movie title/year is sent to OMDb only when configured. |
+| FFmpeg, MakeMKV and an optical drive | Optional, for ripping/converting on another machine | FFmpeg is already included in the Docker image for thumbnails; install the host tools only if you want to use the [ripping scripts](scripts/ripping/README.md) on authorized discs. |
+| Rust toolchain, C compiler, Node.js/npm, Playwright and host FFmpeg | Optional, development only | Needed for native development and browser tests, not the Docker installation. See [development guide](docs/DEVELOPMENT.md). |
+| SSH client/key, Python 3 and remote Docker permissions | Optional, existing Pi updater only | Used by the advanced SSH deployment helper; not needed by the fresh installer. |
+| Spotify account or compatible remote-playback receiver | Optional, for supported slideshow music/casting | The core movie and photo experience does not require these services/devices. |
 
-Run commands on the machine named above each example. Replace `PI_USER` and `PI_ADDRESS` with your Pi's login name and IP address; these are placeholders, not literal credentials. `localhost` always means the device on which the browser or command is running.
+**Security:** Baby/Family and Photo Album are accessible to anyone who can reach the server. Parents uses a separate password. This is a private household server; plain HTTP is not suitable for exposure to the public internet.
 
-### Local Test - Connection from Mac to Raspi
+## Quick start: new user (recommended)
 
-Start Docker Desktop. In a terminal on this Mac:
+Install Docker and Python, start Docker, then run the installer from a fresh checkout. It creates a standalone installation in a **new** directory, uses unique Docker-managed data and photo volumes, builds the image, prompts for your private Parents password, starts the container, and waits for it to become healthy. It does not change host file ownership or require your own Rust/FFmpeg installation.
 
 ```sh
-cd /Users/robclever/Documents/programming/custom_plex
-docker compose up -d --no-build --pull never --wait
-docker compose ps
+git clone https://github.com/robclever/media-server.git
+cd media-server
+python3 scripts/install_family_cinema.py
 ```
 
-The image was already built during implementation. If Docker reports that `custom-plex:local` is missing, run `docker compose build` and repeat the startup command. Do not overwrite your existing `.env` when resuming.
+By default, open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) and put your movies in `~/family-cinema/media`. On the server, the desktop management interface is at `/desktop`. Sign in as Parents, scan the library and approve the movies you want Family to see.
 
-1. If you have not chosen the parents password yet, run `docker compose exec app custom-plex set-password`. Setting it again resets the password and signs out existing parents sessions.
-2. Open [localhost:8080/desktop](http://localhost:8080/desktop), choose **Parents**, and sign in.
-3. Click **Scan library**. The generated **Playback-Test** sample should appear.
-4. Play it and try seeking. It is an eight-second test pattern with a tone, not a DVD movie.
-5. Click **Add to Baby**. The button should read **Available to Baby**.
-6. Click **Switch profile**, choose **Baby**, and play the sample without entering a password.
-7. Switch back to **Parents** and confirm a password is required again.
-8. Add one of your own prepared movies using the instructions below, then test it before copying your entire library.
+### Customize the installation
 
-For a TV on the same home network, use `http://<this-macs-lan-ip>:8080`, not `localhost`. Keep Docker Desktop running and the Mac awake. On the Pi, use its LAN IP instead. If the TV cannot connect, test the same address from another device and check host firewall/network isolation settings.
+```sh
+python3 scripts/install_family_cinema.py \
+  --directory "$HOME/my-cinema" --media-dir "/path/to/movies" --port 8080 --omdb
+```
+
+- `--directory`: a new installation folder (default `~/family-cinema`); existing folders are never overwritten.
+- `--media-dir`: an existing media folder, mounted read-only. Mount external drives at a stable location first.
+- `--port`: choose a free port (default 8080).
+- `--bind`: defaults to `127.0.0.1` so only the host can connect. To allow trusted devices on your home LAN, explicitly choose `--bind 0.0.0.0` or your host's LAN address and restrict inbound access with the host firewall. Visit `http://HOST_LAN_IP:8080/` from the TV or phone.
+- `--omdb`: privately prompts for your own optional OMDb key; stored in the new installation's private `.env` and never in Git. Leave disabled to avoid external lookups.
+- `--image`: use a specific published or locally built compatible image instead of building source. Use an actual available version tag or digest, not a placeholder. Authenticate with the registry first if required.
+
+**Tailscale setup (optional):** follow the official Tailscale installation steps on your host and authorized clients, sign them into your tailnet, and check the server address with `tailscale ip -4` where the CLI is available. On Linux/Pi, select the server's Tailscale IP using `--bind SERVER_TAILSCALE_IP` if the address is available to Docker. On Docker Desktop or other configurations where a dedicated Tailscale bind is unsupported, use a host bind that your firewall restricts to the trusted LAN/tailnet. Open `http://SERVER_TAILSCALE_IP:8080/` from an authorized client. Never forward the port on your router. Configure your own tailnet access rules; the installer does not create an account or change network/firewall settings.
+
+### Verify the deployment
+
+Run a completely disposable installation from the repository:
+
+```sh
+python3 scripts/install_family_cinema.py --test
+```
+
+The test builds the image (or accepts `--image IMAGE`), chooses an unused loopback port, generates a silent video fixture inside Docker, sets a random password, and checks health, Family and Parents authorization, movie scan/approval, playback byte ranges, seeking, covers, photos, storage, persistence through container recreation, and the paired-volume backup procedure. It removes only its own test containers, volumes and locally built test image. It never uses your household's movie library or passwords, and does not exercise the external IMDb or Tailscale services.
+
+### Manage your new installation
+
+```sh
+cd "$HOME/family-cinema"
+docker compose ps
+docker compose logs --tail=100 app
+docker compose stop
+docker compose up -d --wait
+docker compose exec app custom-plex set-password
+```
+
+Use the actual installation folder if you chose a different one. The password command revokes existing Parents sessions. The generated Compose file is standalone and refers to the image built by the installer; to upgrade, stop the service, back up both named volumes, change the image to a tested new version (or rebuild the same image tag from updated source), then start again. `docker compose down` retains named volumes; **do not use `down --volumes` on your real installation** because it deletes stored database and photos. Back up both volumes together while stopped. The following creates a private archive containing the database and photos (back up the read-only movie directory separately):
+
+```sh
+umask 077
+docker compose stop app
+docker compose run --rm --no-deps -T --entrypoint tar app -C / -czf - data photos > "cinema-backup-$(date +%Y%m%d-%H%M%S).tar.gz"
+docker compose up -d --wait
+```
+
+Keep the archive and installation configuration private. Use `docker volume ls` to identify the uniquely named `_data` and `_photos` volumes.
+
+For alternative manual bind-mount or source-development setups, see the instructions below. The older Pi deployment helper is for an existing installation, not new-user setup.
 
 ## What works
 
@@ -153,7 +199,7 @@ This prepares a playable file ahead of time; the server does not transcode durin
 
 The scanner ignores symlinks, preserves approvals by location name and relative file path, and hides removed files after a scan. New paths are unapproved by default. Replacing content at an already approved path retains its approval, so review that approval when replacing files. Only trusted household administrators should have write access to the media directory.
 
-### Rip a DVD or Blu-ray on this Mac
+### Rip a DVD or Blu-ray on your Mac
 
 With MakeMKV and FFmpeg installed, run this from the repository root to rip a
 Blu-ray and create an MP4:
@@ -178,7 +224,7 @@ There is **no web upload button**. Copy files into the host media folder, then a
 
 ### 1. Find the correct media folder
 
-- **This Mac, default setup:** `/Users/robclever/Documents/programming/custom_plex/media`.
+- **Manual local setup:** `media/` in your checkout; for the fresh installer, use the directory displayed during installation.
 - **Docker on the Pi:** the directory named by `HOST_MEDIA_DIR` in the Pi's `.env`, such as `/mnt/dvd-library`.
 - **Native Rust:** the directory named by `MEDIA_DIR`.
 
@@ -199,10 +245,10 @@ Folder names do not grant or restrict access. Every newly discovered file needs 
 
 ### 2. Copy a complete, prepared video
 
-**On this Mac**, use Finder to copy into `media/`, or use Terminal. Replace the source path with your actual video:
+**On your Mac**, use Finder to copy into `media/`, or use Terminal. Replace the source path with your actual video:
 
 ```sh
-cd /Users/robclever/Documents/programming/custom_plex
+cd /path/to/media-server
 cp "/path/to/My Movie.mp4" "media/My Movie.mp4.uploading"
 mv "media/My Movie.mp4.uploading" "media/My Movie.mp4"
 ```
@@ -349,7 +395,7 @@ Docker needs both a **host mount** and an **application location**. Setting a ho
    MEDIA_SOURCES='{"default":"/media","archive":"/media-archive"}'
    ```
 
-   For Docker Desktop on this Mac, `HOST_ARCHIVE_DIR` might be `/Volumes/Archive/Movies` or another existing local folder. The JSON still uses `/media-archive`, because that is the path inside Docker. Docker Desktop must have access to the host folder.
+   For Docker Desktop on your Mac, `HOST_ARCHIVE_DIR` might be `/Volumes/Archive/Movies` or another existing local folder. The JSON still uses `/media-archive`, because that is the path inside Docker. Docker Desktop must have access to the host folder.
 
 4. Apply and verify:
 
@@ -437,7 +483,7 @@ Originals, previews (up to 1600 pixels), and thumbnails (up to 400 pixels) are s
 
 The Pi deployment script requires `/mnt/dvd-library` to be mounted before it selects the default external folder. It checks writes as the container user before stopping the existing server. It saves `HOST_PHOTO_DIR` to the Pi's `.env` on successful deployment and respects an existing nonempty setting on subsequent runs. It never falls back to the SD card when this drive check fails. Movie mounts remain read-only; photo storage has its own writable mount.
 
-To use another location, create it on the Pi, make it writable by UID/GID `10001`, and set an absolute host path in the Pi's `/home/rob/custom-plex/.env`:
+To use another location, create it on the Pi, make it writable by UID/GID `10001`, and set an absolute host path in your existing Pi installation's `.env`:
 
 ```dotenv
 HOST_PHOTO_DIR=/mnt/another-drive/Family-Photos
@@ -447,45 +493,11 @@ Then deploy using `python3 scripts/deploy_pi.py` on the Mac. For manual Compose 
 
 ### Prepare the Pi photo drive
 
-The existing Passport drive uses exFAT. It was mounted with `uid=1000,gid=1000,fmask=0022,dmask=0022`, which allows the `rob` account to write but prevents the application's UID/GID `10001` from uploading. exFAT permissions come from mount options; changing ownership with `chown` is not sufficient.
+For the manual bind-mount installation only, upload storage must be writable by the container's UID/GID `10001:10001`. The fresh installer uses managed volumes and does not need this step.
 
-On the Pi, inspect and back up the mount configuration:
+For an external drive formatted as exFAT, permissions are set by mount options rather than `chown`. Inspect the mount with `findmnt -no SOURCE,TARGET,FSTYPE,OPTIONS YOUR_MOUNT_PATH`. On your own Pi, back up `/etc/fstab` before making changes, and edit only the correct existing entry for your own drive. A suitable example is `uid=YOUR_USER_ID,gid=10001,fmask=0002,dmask=0002` if that policy matches your desired access. Verify with `sudo findmnt --verify --verbose`, and stop the service and other users of the disk before remounting. Never force-unmount a busy drive. On ext4, ordinary ownership/permissions can be used instead.
 
-```sh
-findmnt -no SOURCE,TARGET,FSTYPE,OPTIONS /mnt/dvd-library
-sudo cp -p /etc/fstab \
-  "/etc/fstab.before-photo-albums-$(date -u +%Y%m%dT%H%M%SZ)"
-
-sudo sed -i \
-  's|uid=1000,gid=1000,umask=022|uid=1000,gid=10001,fmask=0002,dmask=0002|' \
-  /etc/fstab
-
-grep '48BD-B0F0' /etc/fstab
-```
-
-This updates the **existing** entry for UUID `48BD-B0F0` at `/mnt/dvd-library`, keeping its UUID, mount path, filesystem, and other options. The resulting entry must contain `uid=1000,gid=10001,fmask=0002,dmask=0002`. This keeps `rob` as owner and lets the container's group write. Do not add a second entry. If the `sed` command does not change the line because its options differ, edit that existing line with `sudo nano /etc/fstab` instead. Check the file before applying it:
-
-```sh
-sudo findmnt --verify --verbose
-```
-
-After resolving any configuration errors, apply the change during a playback break. Stop other tasks using this disk and leave directories on the drive before unmounting:
-
-```sh
-cd /home/rob/custom-plex
-sudo docker compose stop app
-cd /home/rob
-sudo umount /mnt/dvd-library && sudo mount /mnt/dvd-library
-findmnt -no TARGET,FSTYPE,OPTIONS /mnt/dvd-library
-```
-
-Do not force-unmount a busy drive. If unmounting fails, stop the process using it and retry. Confirm the drive is mounted with the new options before restarting the server:
-
-```sh
-mountpoint -q /mnt/dvd-library && sudo docker compose up -d --no-build --pull never --wait
-```
-
-Then run `python3 scripts/deploy_pi.py` from this repository on the Mac. It creates the photo folder and checks a real write as UID/GID `10001` before stopping the existing server. On an ext4 drive instead, create the chosen photo folder and grant UID/GID `10001` access with ordinary directory ownership/permissions.
+Ensure the mount is active and the photo directory exists before restarting. For the legacy updater, pass your own host, key and directory explicitly; the helper verifies container write access before stopping the existing server. Do not copy another machine's UUID or mount configuration.
 
 ### Back up albums
 
@@ -501,6 +513,7 @@ Implementation is contained in `src/photos.rs` (schema, storage, validation, and
 | `MEDIA_DIR` | `./media` | Single media directory when `MEDIA_SOURCES` is blank; Compose uses `/media` |
 | `MEDIA_SOURCES` | blank | JSON object of location names to server-visible paths; overrides `MEDIA_DIR` |
 | `DATA_DIR` | `./data` | Native database directory; Compose uses `/data` |
+| `OMDB_API_KEY` | blank | Optional private OMDb API key for cached IMDb audience ratings and Metascores |
 | `COOKIE_SECURE` | `false` | Set `true` only when serving through HTTPS; secure cookies do not work over ordinary LAN HTTP |
 | `HOST_MEDIA_DIR` | `./media` | Compose host directory mounted read-only at `/media` |
 | `HOST_DATA_DIR` | `./data` | Compose host directory mounted at `/data` |
@@ -519,14 +532,14 @@ For 64-bit Raspberry Pi OS, follow the official [Docker Engine installation inst
 
 Use reliable power, preferably wired networking, and a USB drive for a large library. Mount that drive before starting the application; configure the OS to mount it at boot. Use the Pi's local disk for the database.
 
-### Deploy from source (no published image needed)
+### Deploy from source (manual bind-mount alternative)
 
-This is the usable deployment path now, before a GitHub release image exists. Complete **Prepare the Pi** above first. No Rust installation is needed on the Pi: Docker builds the Rust binary.
+For first-time setup, use the [fresh installer](#quick-start-new-user-recommended) directly on the prepared Pi. The following is an alternative manual bind-mount deployment. Complete **Prepare the Pi** above first. No Rust installation is needed on the Pi: Docker builds the Rust binary.
 
-**On this Mac**, package only the source/build files and send them to the Pi. This excludes your local password database, `.env`, videos, and build output:
+**On your Mac**, package only the source/build files and send them to the Pi. This excludes your local password database, `.env`, videos, and build output:
 
 ```sh
-cd /Users/robclever/Documents/programming/custom_plex
+cd /path/to/media-server
 tar -czf /tmp/custom-plex-source.tar.gz \
   --exclude='scripts/ripping/output' --exclude='*/__pycache__' \
   Cargo.toml Cargo.lock rust-toolchain.toml Dockerfile .dockerignore \
@@ -709,28 +722,28 @@ CI builds and tests Linux containers. It cannot establish real TV codec support,
 With Docker Desktop running, Python 3 installed, and SSH access to the existing Pi, run:
 
 ```sh
-cd /Users/robclever/Documents/programming/custom_plex
-python3 scripts/deploy_pi.py
+cd /path/to/media-server
+python3 scripts/deploy_pi.py --help
 ```
 
-Defaults target `rob@192.168.0.73`, SSH key `~/.ssh/custom_plex_pi`, and the existing installation at `/home/rob/custom-plex`. Override them if needed:
+This legacy helper has maintainer-specific defaults; **always provide your own connection values** when managing an existing deployment. Do not use it for a new install:
 
 ```sh
-python3 scripts/deploy_pi.py --host rob@192.168.0.73 \
-  --key ~/.ssh/custom_plex_pi --directory /home/rob/custom-plex
+python3 scripts/deploy_pi.py --host PI_USER@PI_ADDRESS \
+  --key ~/.ssh/YOUR_PI_KEY --directory /home/PI_USER/custom-plex
 ```
 
 The Pi needs ARM64 Linux, Python 3, Docker Compose, and passwordless `sudo` for Docker and backups. Before the first Photo Album deployment, follow [Prepare the Pi photo drive](#prepare-the-pi-photo-drive) so the external disk is writable by the container. This script updates an existing installation with a configured `.env` and database; use the first-time setup instructions for a new Pi. Run one deployment at a time.
 
 The script builds the current local source for ARM64, transfers the image and source over SSH, and briefly stops the server for a consistent database backup. It preserves the Pi's `.env`, Compose override files, movies, and configured host data directory. It never calls `set-password`. Images can take several minutes to transfer and load on a Pi 3.
 
-Each run stores a private backup in `/home/rob/custom-plex-backups/<timestamp>` (beside your deployment folder if using another path) and retains the previous Docker image. It waits for Docker's health check before reporting success. If startup fails, it attempts to restart the previous image and Compose configuration, then exits with an error. It does not automatically restore the database: a future incompatible database migration may require restoring the printed backup using the rollback instructions below. Keep backups and old images until you have checked login, catalog images, and playback; remove older ones manually when no longer needed.
+Each run stores a private backup in `/home/PI_USER/custom-plex-backups/<timestamp>` (beside your deployment folder if using another path) and retains the previous Docker image. It waits for Docker's health check before reporting success. If startup fails, it attempts to restart the previous image and Compose configuration, then exits with an error. It does not automatically restore the database: a future incompatible database migration may require restoring the printed backup using the rollback instructions below. Keep backups and old images until you have checked login, catalog images, and playback; remove older ones manually when no longer needed.
 
 #### Verify the update
 
 After the script reports success:
 
-1. Open [the Pi server](http://192.168.0.73:8080) on your home network and refresh the page.
+1. Open your Pi server at `http://PI_ADDRESS:8080/` on your home network and refresh the page.
 2. Choose **Parents** and sign in with your existing password.
 3. Confirm your movies and Baby approvals are present. Play a movie for at least ten seconds, close it, reopen it, and confirm it resumes.
 4. On a movie card, use the picture icon to upload artwork, or the circular-arrow icon to return to local artwork or an extracted frame. Baby can change images for approved movies too.
@@ -740,13 +753,13 @@ After the script reports success:
 For server diagnostics, run from the Mac:
 
 ```sh
-ssh -i ~/.ssh/custom_plex_pi rob@192.168.0.73
+ssh -i ~/.ssh/YOUR_PI_KEY PI_USER@PI_ADDRESS
 ```
 
 Then run on the Pi:
 
 ```sh
-cd /home/rob/custom-plex
+cd /home/PI_USER/custom-plex
 sudo docker compose ps
 sudo docker compose logs --tail=100 app
 curl --fail http://localhost:8080/health
@@ -759,13 +772,13 @@ Expect a healthy container and `ok` from the health endpoint. If SSH fails, chec
 The script's `data.tar.gz` contains the **contents** of the data directory, whereas the manual backup below contains a top-level `data` folder. Extract a script backup into an empty data directory, not its parent. On the Pi, substitute the timestamp printed by the script:
 
 ```sh
-cd /home/rob/custom-plex
-BACKUP_DIR=/home/rob/custom-plex-backups/REPLACE_WITH_TIMESTAMP
+cd /home/PI_USER/custom-plex
+BACKUP_DIR=/home/PI_USER/custom-plex-backups/REPLACE_WITH_TIMESTAMP
 # Confirm the backup exists before stopping the server.
 sudo test -f "$BACKUP_DIR/data.tar.gz" && sudo docker compose stop app
 ```
 
-For the existing Pi's `/home/rob/custom-plex/data` location, preserve the current database before restoring:
+For a bind-mounted `/home/PI_USER/custom-plex/data` location, preserve the current database before restoring:
 
 ```sh
 sudo mv data "data-before-restore-$(date -u +%Y%m%dT%H%M%SZ)"
@@ -784,7 +797,7 @@ The Parents password hash is stored in `DATA_DIR/library.sqlite3`, alongside app
 
 - Run `custom-plex set-password` only for initial setup or an intentional password reset. Do not include it in an update script; it replaces the password and signs out existing sessions.
 - Keep your existing `.env` and data directory when copying a new release. Do not replace them with the example configuration or an empty directory.
-- For deployments from different checkout folders, set an **absolute** `HOST_DATA_DIR` in `.env`, such as `/home/rob/custom-plex/data` for the existing Pi deployment, or `/srv/custom-plex/data` for the published-image layout. Point it at your existing database directory; changing the setting does not move data automatically. Native runs should likewise keep the same `DATA_DIR`.
+- For deployments from different checkout folders, set an **absolute** `HOST_DATA_DIR` in `.env`, such as `/home/PI_USER/custom-plex/data` for the existing Pi deployment, or `/srv/custom-plex/data` for the published-image layout. Point it at your existing database directory; changing the setting does not move data automatically. Native runs should likewise keep the same `DATA_DIR`.
 - After an update, sign in with the same password. Sessions expire after eight hours; needing to sign in again does not mean the password was lost.
 
 For an existing source deployment, update the source files while preserving `.env`, `data`, and `media`, then run from that deployment directory:
@@ -843,23 +856,23 @@ To restore the default data path, stop the service, move the current `data` dire
 
 ## Validation status
 
-Slideshow architecture refactor (September 27, 2026): `src/photos.rs` now contains only album/photo behavior. `src/slideshow.rs` owns slideshow migrations, default selections, playlist queries, presets, routes, and its browser asset. The photo API returns ordinary album metadata; `/api/slideshow/albums` returns selected IDs separately. All 20 Rust integration tests, six Playwright tests, formatting, Clippy, rustdoc, and diff checks pass. The Pi is deployed and healthy, and a live read-only browser check confirmed the separated APIs and unchanged UI. Deployment backup: `/home/rob/custom-plex-backups/20260927T200407Z`; rollback image: `custom-plex:before-20260927t200407z`.
+Slideshow architecture refactor (September 27, 2026): `src/photos.rs` now contains only album/photo behavior. `src/slideshow.rs` owns slideshow migrations, default selections, playlist queries, presets, routes, and its browser asset. The photo API returns ordinary album metadata; `/api/slideshow/albums` returns selected IDs separately. All 20 Rust integration tests, six Playwright tests, formatting, Clippy, rustdoc, and diff checks pass. The Pi is deployed and healthy, and a live read-only browser check confirmed the separated APIs and unchanged UI. Deployment backup: `/home/PI_USER/custom-plex-backups/20260927T200407Z`; rollback image: `custom-plex:before-20260927t200407z`.
 
-Small-screen slideshow update (September 27, 2026): all 20 Rust integration tests and six Playwright browser tests pass. The added 960 × 480 test verifies that the slideshow dialog scrolls internally, the page behind it remains fixed, and the sticky playback/fullscreen controls stay inside the visible viewport. The same read-only check passed against the deployed Pi. Deployment backup: `/home/rob/custom-plex-backups/20260927T192802Z`; rollback image: `custom-plex:before-20260927t192802z`.
+Small-screen slideshow update (September 27, 2026): all 20 Rust integration tests and six Playwright browser tests pass. The added 960 × 480 test verifies that the slideshow dialog scrolls internally, the page behind it remains fixed, and the sticky playback/fullscreen controls stay inside the visible viewport. The same read-only check passed against the deployed Pi. Deployment backup: `/home/PI_USER/custom-plex-backups/20260927T192802Z`; rollback image: `custom-plex:before-20260927t192802z`.
 
-Shuffle, captions, and presets update (September 27, 2026): all 20 Rust integration tests and five browser tests pass. Formatting, Clippy, JavaScript syntax, diff checks, and warning-free rustdoc generation pass. Presets are verified across server restart and independent browser contexts; shuffle and timed/fullscreen captions are tested with real uploaded photos. The Pi is deployed and healthy, and live browser checks passed for shuffle/caption controls, preset listing, Spotify link validation, and fullscreen exit. Spotify playback is external and is not claimed as tested integration. Backup: `/home/rob/custom-plex-backups/20260927T181235Z`; rollback image: `custom-plex:before-20260927t181235z`.
+Shuffle, captions, and presets update (September 27, 2026): all 20 Rust integration tests and five browser tests pass. Formatting, Clippy, JavaScript syntax, diff checks, and warning-free rustdoc generation pass. Presets are verified across server restart and independent browser contexts; shuffle and timed/fullscreen captions are tested with real uploaded photos. The Pi is deployed and healthy, and live browser checks passed for shuffle/caption controls, preset listing, Spotify link validation, and fullscreen exit. Spotify playback is external and is not claimed as tested integration. Backup: `/home/PI_USER/custom-plex-backups/20260927T181235Z`; rollback image: `custom-plex:before-20260927t181235z`.
 
-Slideshow options update (September 27, 2026): all four browser tests pass, including configurable timing, animation effects and duration, browser persistence, and reduced motion. JavaScript syntax and diff checks passed. The Pi deployment is healthy and live Chromium checks passed for the new selectors and fullscreen behavior. Backup: `/home/rob/custom-plex-backups/20260927T175414Z`; rollback image: `custom-plex:before-20260927t175414z`.
+Slideshow options update (September 27, 2026): all four browser tests pass, including configurable timing, animation effects and duration, browser persistence, and reduced motion. JavaScript syntax and diff checks passed. The Pi deployment is healthy and live Chromium checks passed for the new selectors and fullscreen behavior. Backup: `/home/PI_USER/custom-plex-backups/20260927T175414Z`; rollback image: `custom-plex:before-20260927t175414z`.
 
-Fullscreen follow-up (September 27, 2026): the photo now occupies the entire fullscreen viewport, with headings, captions, and toolbar hidden and a single × exit control overlaid at the upper right. All three browser tests pass, including viewport bounds, hidden controls, keyboard pause, and exit/focus behavior. The Pi is running the update and is healthy; live Chromium verification of the × control and return to the open slideshow passed. Deployment backup: `/home/rob/custom-plex-backups/20260927T070140Z`.
+Fullscreen follow-up (September 27, 2026): the photo now occupies the entire fullscreen viewport, with headings, captions, and toolbar hidden and a single × exit control overlaid at the upper right. All three browser tests pass, including viewport bounds, hidden controls, keyboard pause, and exit/focus behavior. The Pi is running the update and is healthy; live Chromium verification of the × control and return to the open slideshow passed. Deployment backup: `/home/PI_USER/custom-plex-backups/20260927T070140Z`.
 
-Slideshow update (September 27, 2026): all 19 Rust integration tests and all three Playwright browser tests pass. Coverage includes selection defaults and migration, persistence after restart, validation, playlist membership after moves/deletions, real preview decoding, timed looping, pause/resume, keyboard navigation, native fullscreen, closing directly from fullscreen with focus restoration, and failure handling. Formatting, Clippy with warnings denied, warning-free rustdoc generation, and five deployment-script tests passed. The corrected update was deployed to the physical Pi; container health and live Chromium checks passed for the homepage, playlist endpoint, native fullscreen, close/focus behavior, and album selection controls. Live verification did not change household albums or selections. Actual TV-browser playback remains device-specific and has not been checked. Latest deployment backup: `/home/rob/custom-plex-backups/20260927T065455Z`; rollback image: `custom-plex:before-20260927t065455z`. The pre-feature backup is `/home/rob/custom-plex-backups/20260927T065100Z`, with image `custom-plex:before-20260927t065100z`.
+Slideshow update (September 27, 2026): all 19 Rust integration tests and all three Playwright browser tests pass. Coverage includes selection defaults and migration, persistence after restart, validation, playlist membership after moves/deletions, real preview decoding, timed looping, pause/resume, keyboard navigation, native fullscreen, closing directly from fullscreen with focus restoration, and failure handling. Formatting, Clippy with warnings denied, warning-free rustdoc generation, and five deployment-script tests passed. The corrected update was deployed to the physical Pi; container health and live Chromium checks passed for the homepage, playlist endpoint, native fullscreen, close/focus behavior, and album selection controls. Live verification did not change household albums or selections. Actual TV-browser playback remains device-specific and has not been checked. Latest deployment backup: `/home/PI_USER/custom-plex-backups/20260927T065455Z`; rollback image: `custom-plex:before-20260927t065455z`. The pre-feature backup is `/home/PI_USER/custom-plex-backups/20260927T065100Z`, with image `custom-plex:before-20260927t065100z`.
 
-Compact-controls, descriptions, and resume update (September 26–27, 2026): all 17 Rust integration tests pass (seven photo/storage scenarios and ten movie/auth/streaming scenarios), including the added boundary checks documented above. Formatting, Clippy with warnings denied, JavaScript syntax checks, Python script compilation, and the repository diff check pass. The Playwright browser test passes locally in Chromium and covers compact movie/album/photo icons, hover tooltips, interface-driven descriptions and photo upload, playback event saving, and resume seeking against disposable data; GitHub Actions runs the same test. The isolated container check also verifies description and resume persistence after container recreation, but it was not rerun locally for this update. The physical Pi was deployed successfully on September 27, 2026, including the follow-up that exposes an always-visible description field on each individual photo preview. Docker and LAN health checks passed, and the deployed page contains the new **Photo description** field and save control. The latest deployment backup is `/home/rob/custom-plex-backups/20260927T011922Z`, and the rollback image is `custom-plex:before-20260927t011922z`. The existing password, media mounts, and external photo storage were retained.
+Compact-controls, descriptions, and resume update (September 26–27, 2026): all 17 Rust integration tests pass (seven photo/storage scenarios and ten movie/auth/streaming scenarios), including the added boundary checks documented above. Formatting, Clippy with warnings denied, JavaScript syntax checks, Python script compilation, and the repository diff check pass. The Playwright browser test passes locally in Chromium and covers compact movie/album/photo icons, hover tooltips, interface-driven descriptions and photo upload, playback event saving, and resume seeking against disposable data; GitHub Actions runs the same test. The isolated container check also verifies description and resume persistence after container recreation, but it was not rerun locally for this update. The physical Pi was deployed successfully on September 27, 2026, including the follow-up that exposes an always-visible description field on each individual photo preview. Docker and LAN health checks passed, and the deployed page contains the new **Photo description** field and save control. The latest deployment backup is `/home/PI_USER/custom-plex-backups/20260927T011922Z`, and the rollback image is `custom-plex:before-20260927t011922z`. The existing password, media mounts, and external photo storage were retained.
 
 Photo-management update (September 17–18, 2026): all 15 Rust integration tests passed (six photo/storage scenarios and nine movie/auth/streaming scenarios), along with formatting, Clippy with warnings denied, JavaScript syntax checks, and four deployment-script tests. The isolated Docker check verified movie rename, photo/album rename and move, storage reporting, original-file persistence across container recreation, permanent photo/album deletion, password persistence, covers, streaming, and authorization. Browser checks verified the home storage meter, embedded rename dialogs, album/photo rename, photo-preview action icons, recently used album ordering, moving a photo, updated album counts, and the permanent-delete confirmation. The local port-8080 server was updated after a backup at `backups/before-photo-management-20260917T203500Z/data.tar.gz`; its password account and movie approvals were unchanged.
 
-The update was deployed to the physical Pi on September 18, 2026. Its Passport was remounted with `uid=1000,gid=10001,fmask=0002,dmask=0002`; the previous fstab is `/etc/fstab.before-photo-albums-20260918T010605Z`. Photo storage is `/mnt/dvd-library/Custom-Plex-Photos/photo-albums`. The deployment backup is `/home/rob/custom-plex-backups/20260918T010752Z`, and the rollback image is `custom-plex:before-20260918t010752z`. Docker and LAN health checks passed, the new frontend and storage API responded, and database comparison verified that the password account and movie approvals were unchanged. An end-to-end Pi test created an album, saved and downloaded the unchanged original, generated a thumbnail, and then permanently removed the disposable test album and photo. Actual use from the family's phones and TV remains to be checked.
+The update was deployed to the physical Pi on September 18, 2026. Its Passport was remounted with `uid=1000,gid=10001,fmask=0002,dmask=0002`; the previous fstab is `/etc/fstab.before-photo-albums-20260918T010605Z`. Photo storage is `/mnt/dvd-library/Custom-Plex-Photos/photo-albums`. The deployment backup is `/home/PI_USER/custom-plex-backups/20260918T010752Z`, and the rollback image is `custom-plex:before-20260918t010752z`. Docker and LAN health checks passed, the new frontend and storage API responded, and database comparison verified that the password account and movie approvals were unchanged. An end-to-end Pi test created an album, saved and downloaded the unchanged original, generated a thumbnail, and then permanently removed the disposable test album and photo. Actual use from the family's phones and TV remains to be checked.
 
 Cover-image update (September 17, 2026): all eight Rust integration tests and Clippy passed. ARM64 Docker checks verified FFmpeg frame extraction, anonymous image upload for approved movies, persistence across recreation, reset to automatic imagery, and access denial after approval revocation. Browser checks verified Baby's file picker, successful upload and immediate image display, plus automatic cover reset. GitHub Actions runs the extended container checks on its next run; the thumbnail feature was deployed to the physical Pi on September 17, 2026. Docker health and LAN health checks passed, the deployed frontend includes thumbnail controls, and the password account and movie approvals matched the pre-deployment backup. Playback and thumbnail interaction on the physical Pi still need user verification.
 
