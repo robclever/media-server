@@ -42,6 +42,20 @@ Rustdoc is the primary code-reference tool for this project. It understands Rust
 
 ## Quick start: new user (recommended)
 
+### Where to run the installer
+
+Run `scripts/install_family_cinema.py` **on the server host**, from the repository root in a normal host terminal, **not inside a Docker container or the deployed image**. It needs access to the host's Docker engine and creates the container, volumes and configuration itself.
+
+| Where Family Cinema will run | Where to run the script |
+| --- | --- |
+| Mac or Linux desktop that hosts the server | On that desktop, in Terminal, with Docker running. |
+| Raspberry Pi or another headless Linux server | On the Pi/server itself, using its terminal or an SSH session from your desktop. Clone or copy the repository onto that host first. |
+| TV/projector, phone or another desktop used only for watching | Nowhere on the client. Open the running server's URL in a supported browser. |
+
+For example, if the Pi is your server, connect from your desktop with `ssh PI_USER@PI_ADDRESS` (substitute your own host and username), then run the checkout and installation commands below **in that Pi SSH session**. Media and persistent volumes reside on the server host, not the computer from which you opened the SSH session.
+
+### Install on the selected host
+
 Install Docker and Python, start Docker, then run the installer from a fresh checkout. It creates a standalone installation in a **new** directory, uses unique Docker-managed data and photo volumes, builds the image, prompts for your private Parents password, starts the container, and waits for it to become healthy. It does not change host file ownership or require your own Rust/FFmpeg installation.
 
 ```sh
@@ -70,15 +84,17 @@ python3 scripts/install_family_cinema.py \
 
 ### Verify the deployment
 
-Run a completely disposable installation from the repository:
+Run a completely disposable installation **from the repository root on a Docker-capable host**, not from inside the application image. Use your development desktop to verify the installer before deploying, or the actual target Pi/Linux host to verify that architecture and Docker configuration. The test is independent of the real deployment and can be run before installation.
 
 ```sh
 python3 scripts/install_family_cinema.py --test
 ```
 
-The test builds the image (or accepts `--image IMAGE`), chooses an unused loopback port, generates a silent video fixture inside Docker, sets a random password, and checks health, Family and Parents authorization, movie scan/approval, playback byte ranges, seeking, covers, photos, storage, persistence through container recreation, and the paired-volume backup procedure. It removes only its own test containers, volumes and locally built test image. It never uses your household's movie library or passwords, and does not exercise the external IMDb or Tailscale services.
+The test builds the image (or accepts `--image IMAGE`), chooses an unused loopback port, generates a silent video fixture inside Docker, sets a random password, and checks health, Family and Parents authorization, movie scan/approval, playback byte ranges, seeking, covers, photos, storage, persistence through container recreation, and the paired-volume backup procedure. It removes only its own test containers, volumes and locally built test image. It never uses your household's movie library or passwords, and does not exercise the external IMDb or Tailscale services. The fresh-install and backup tests passed locally on Docker Desktop on macOS; the CI workflow also runs the deployment test on native Linux AMD64 and ARM64 runners.
 
 ### Manage your new installation
+
+Run these commands in the host terminal (or SSH session) on the machine that runs the server, from the **installation directory**, not the source checkout or container.
 
 ```sh
 cd "$HOME/family-cinema"
