@@ -1,4 +1,5 @@
 """Start Custom Plex with disposable media and data for Playwright."""
+import argparse
 import os
 from pathlib import Path
 import shutil
@@ -7,6 +8,9 @@ import subprocess
 import tempfile
 
 
+parser = argparse.ArgumentParser()
+parser.add_argument("--port", default=18084, type=int)
+args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
 workspace = Path(tempfile.mkdtemp(prefix="custom-plex-browser-"))
 media = workspace / "media"
@@ -17,24 +21,29 @@ for directory in (media, data, photos):
 
 environment = os.environ.copy()
 environment.update({
-    "APP_BIND": "127.0.0.1:18084",
+    "APP_BIND": f"127.0.0.1:{args.port}",
     "MEDIA_DIR": str(media),
     "MEDIA_SOURCES": "",
     "DATA_DIR": str(data),
     "PHOTO_DIR": str(photos),
     "COOKIE_SECURE": "false",
+    "OMDB_API_KEY": "",
 })
 
 server = None
 try:
-    subprocess.run(
-        [
-            "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
-            "color=c=blue:s=320x240:d=40", "-c:v", "libx264", "-pix_fmt",
-            "yuv420p", "-movflags", "+faststart", str(media / "Browser-Test.mp4"),
-        ],
-        check=True,
-    )
+    for filename, size, duration in (
+        ("Browser-Test.mp4", "320x240", 40),
+        ("Browser-DVD.mp4", "854x480", 5),
+    ):
+        subprocess.run(
+            [
+                "ffmpeg", "-loglevel", "error", "-y", "-f", "lavfi", "-i",
+                f"color=c=blue:s={size}:d={duration}", "-c:v", "libx264", "-pix_fmt",
+                "yuv420p", "-movflags", "+faststart", str(media / filename),
+            ],
+            check=True,
+        )
     subprocess.run(["cargo", "build", "--locked"], cwd=root, check=True, env=environment)
     binary = root / "target" / "debug" / "custom-plex"
     subprocess.run(

@@ -7,10 +7,15 @@
  * `$`, `api`, `show`, `askName`, `askDescription`, `askDelete`, and
  * `leaveParents` from this script.
  */
-const $ = id => document.getElementById(id);
+// Clear the entrance class after the first profile reveal or when leaving home.
+const finishIntro = () => document.body.classList.remove('desktop-launch');
+setTimeout(finishIntro, 1600);
+document.addEventListener('keydown', finishIntro, { once: true });
+document.addEventListener('pointerdown', finishIntro, { once: true });
 let parent = false;
 let collection = [];
 let selectedLetter = 'All';
+let currentFolder = null;
 const titleOrder = new Intl.Collator('en', {sensitivity: 'base', numeric: true});
 /** Groups accented Latin initials with their base letter; other initials use #. */
 function movieLetter(title) {
@@ -30,21 +35,12 @@ for (const letter of ['All', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ', '#']) {
 let returnFocus;
 let currentMovie = null;
 let lastSavedAt = 0;
-/** Sends a same-origin API request and converts known status codes to useful UI errors. */
-async function api(path, data, method) {
-  const response = await fetch(path, {method: method || (data === undefined ? 'GET' : 'POST'), headers: {'Content-Type': 'application/json', 'X-Requested-With': 'custom-plex'}, body: data === undefined ? undefined : JSON.stringify(data)});
-  if (!response.ok) {
-    if (response.status === 401) throw new Error('Please sign in with the parents password.');
-    if (response.status === 429) throw new Error('Too many attempts. Please wait a minute.');
-    if (response.status === 503) throw new Error('Set the parents password using the local set-password command first.');
-    throw new Error(`Request failed (${response.status}). Please try again.`);
-  }
-  return response.status === 204 ? null : response.json();
-}
+let desktopMovieReady = false, desktopSaveAllowed = false;
+let desktopSaveQueue = Promise.resolve();
 /** Announces an operation failure in the page-level live region. */
 function report(error) { $('status').textContent = error.message; }
 /** Shows one primary screen, hides the others, and clears stale status text. */
-function show(id) { for (const section of ['profiles','login','library','albums','album-detail']) $(section).hidden = section !== id; $('status').textContent = ''; }
+function show(id) { if (id !== 'profiles') finishIntro(); for (const section of ['profiles','login','library','albums','album-detail','player']) $(section).hidden = section !== id; document.body.classList.toggle('cinema-active', id === 'player'); $('status').textContent = ''; }
 let editResolution;
 /** Opens the reusable single-line editor and resolves with text or null. */
 function askName(heading, value) {
@@ -60,6 +56,23 @@ function finishEdit(value) {
 $('edit-form').onsubmit = event => { event.preventDefault(); finishEdit($('edit-name').value); };
 $('cancel-edit').onclick = () => finishEdit(null);
 $('edit-dialog').addEventListener('cancel', event => { event.preventDefault(); finishEdit(null); });
+$('cancel-rating').onclick = () => $('rating-dialog').close();
+function askMovieRating(movie) {
+  const dialog = $('rating-dialog');
+  const label = $('rating-label');
+  const stars = $('rating-stars');
+  label.value = movie.rating || '';
+  stars.value = String(movie.stars || 0);
+  dialog.returnValue = '';
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => {
+      resolve(dialog.returnValue === 'save' ? {rating: label.value.trim(), stars: Number(stars.value)} : null);
+    }, {once: true});
+    dialog.showModal();
+    label.select();
+  });
+}
+
 let descriptionResolution;
 /** Opens the reusable multiline album-description editor. */
 function askDescription(heading, value) {
@@ -116,32 +129,161 @@ async function load() {
   collection = await api('/api/movies');
   $('profile-label').textContent = parent ? 'PARENTS · THE FULL COLLECTION' : 'BABY · LITTLE FAVORITES';
   $('scan').hidden = !parent;
+  $('forget-device').hidden = !parent;
   show('library'); render(); $('search').focus();
 }
-/** Rebuilds filtered movie cards and binds their profile-dependent actions. */
+let folderMovie;
+$('cancel-movie-folder').onclick = () => $('movie-folder-dialog').close();
+$('movie-folder-form').onsubmit = async event => {
+  event.preventDefault();
+  const movie = folderMovie;
+  const name = $('movie-folder-input').value.trim();
+  const save = event.submitter;
+  save.disabled = true;
+  try {
+    await api(`/api/movies/${movie.id}/folder`, {name});
+    if (name !== movie.folder) {
+      // Read the server's cover state, including artwork restored with a folder name.
+      collection = await api('/api/movies');
+    }
+    if (currentFolder && !collection.some(entry => entry.folder === currentFolder)) currentFolder = null;
+    $('movie-folder-dialog').close();
+    render();
+    $('status').textContent = name ? `Moved ${movie.title} to ${name}.` : `Moved ${movie.title} to the movie shelf.`;
+  } catch (error) {
+    $('movie-folder-dialog').close();
+    report(error);
+  } finally {
+    save.disabled = false;
+  }
+};
+function openMovieFolder(name) {
+  currentFolder = name;
+  selectedLetter = 'All';
+  $('search').value = '';
+  render();
+  if (name) $('leave-movie-folder').focus();
+  else $('search').focus();
+}
+$('leave-movie-folder').onclick = () => openMovieFolder(null);
+
+async function saveCover(url, file) {
+  if (file && file.size > 8 * 1024 * 1024) throw new Error('Choose an image no larger than 8 MiB.');
+  const result = await fetch(url, {
+    method: file ? 'POST' : 'DELETE', headers: {'X-Requested-With': 'custom-plex', ...(file ? {'Content-Type': file.type || 'application/octet-stream'} : {})},
+    body: file || undefined
+  });
+  if (!result.ok) {
+    if (result.status === 415) throw new Error('Use a valid JPEG, PNG, or WebP image, at most 8192 pixels per side.');
+    if (result.status === 413) throw new Error('Choose an image smaller than 8 MiB.');
+    throw new Error(`Could not change the image (${result.status}). Refresh the library and try again.`);
+  }
+}
+
+function folderArtwork(card, button, name, entries) {
+  const url = `/api/movie-folders/cover?${new URLSearchParams({name})}`;
+  const cover = document.createElement('span');
+  cover.className = 'cover';
+  cover.setAttribute('aria-hidden', 'true');
+  button.prepend(cover);
+  function refresh(hasCover) {
+    cover.textContent = '📁';
+    if (!hasCover) return;
+    const image = document.createElement('img');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.onerror = () => { cover.textContent = '📁'; };
+    image.src = `${url}&v=${Date.now()}`;
+    cover.replaceChildren(image);
+  }
+  refresh(entries[0].folder_has_cover);
+  if (!parent) return;
+
+  const actions = document.createElement('div');
+  actions.className = 'icon-actions compact movie-actions';
+  const choose = document.createElement('button');
+  choose.className = 'icon-button'; choose.textContent = '▧';
+  choose.dataset.tooltip = 'Add or change folder image';
+  choose.setAttribute('aria-label', `Add or change folder image for ${name}`);
+  const remove = document.createElement('button');
+  remove.className = 'icon-button'; remove.textContent = '×';
+  remove.dataset.tooltip = 'Remove folder image';
+  remove.setAttribute('aria-label', `Remove folder image for ${name}`);
+  remove.hidden = !entries[0].folder_has_cover;
+  const picker = document.createElement('input');
+  picker.type = 'file'; picker.accept = 'image/jpeg,image/png,image/webp'; picker.hidden = true;
+  async function change(file) {
+    choose.disabled = remove.disabled = true;
+    try {
+      await saveCover(url, file);
+      for (const entry of entries) entry.folder_has_cover = Boolean(file);
+      refresh(Boolean(file));
+      remove.hidden = !file;
+      $('status').textContent = file ? `Image saved for ${name}.` : `Image removed from ${name}.`;
+    } catch (error) { report(error); }
+    finally { choose.disabled = remove.disabled = false; picker.value = ''; }
+    if (remove.hidden) choose.focus();
+  }
+  choose.onclick = () => picker.click();
+  picker.onchange = () => { if (picker.files[0]) change(picker.files[0]); };
+  remove.onclick = () => change(null);
+  actions.append(choose, remove, picker);
+  card.append(actions);
+}
+
+/** Rebuilds filtered movie and folder cards and binds their profile-dependent actions. */
 function render() {
   const query = $('search').value.trim().toLowerCase();
-  const movies = collection.filter(movie =>
-    (selectedLetter === 'All' || movieLetter(movie.title) === selectedLetter) &&
-    movie.title.toLowerCase().includes(query)
-  ).sort((a, b) => titleOrder.compare(a.title.trim(), b.title.trim()));
+  const matchesLetter = title => selectedLetter === 'All' || movieLetter(title) === selectedLetter;
+  const folders = new Map();
+  const movies = [];
+  for (const movie of collection) {
+    if (!currentFolder && movie.folder) {
+      if (!folders.has(movie.folder)) folders.set(movie.folder, []);
+      folders.get(movie.folder).push(movie);
+    } else if ((movie.folder || null) === currentFolder && matchesLetter(movie.title) &&
+               movie.title.toLowerCase().includes(query)) {
+      movies.push(movie);
+    }
+  }
+  movies.sort((a, b) => titleOrder.compare(a.title.trim(), b.title.trim()));
+  const visibleFolders = [...folders].filter(([name, entries]) =>
+    matchesLetter(name) && (name.toLowerCase().includes(query) ||
+      entries.some(movie => movie.title.toLowerCase().includes(query)))
+  ).sort(([a], [b]) => titleOrder.compare(a, b));
+  $('leave-movie-folder').hidden = !currentFolder;
+  $('movie-folder-name').hidden = !currentFolder;
+  $('movie-folder-name').textContent = currentFolder || '';
   for (const button of $('movie-alphabet').children) {
     button.setAttribute('aria-pressed', String(button.textContent === selectedLetter));
   }
-  $('movie-count').textContent = `${movies.length} ${movies.length === 1 ? 'movie' : 'movies'} · ${selectedLetter === 'All' ? 'All titles · A–Z' : selectedLetter === '#' ? 'Numbers & other titles' : `Starting with ${selectedLetter}`}`;
-  $('movies').replaceChildren(); $('empty').hidden = movies.length > 0;
+  const folderCount = visibleFolders.length ? ` · ${visibleFolders.length} ${visibleFolders.length === 1 ? 'folder' : 'folders'}` : '';
+  $('movie-count').textContent = `${movies.length} ${movies.length === 1 ? 'movie' : 'movies'}${folderCount} · ${selectedLetter === 'All' ? 'All titles · A–Z' : selectedLetter === '#' ? 'Numbers & other titles' : `Starting with ${selectedLetter}`}`;
+  $('movies').replaceChildren(); $('empty').hidden = movies.length > 0 || visibleFolders.length > 0;
   $('empty').textContent = query || selectedLetter !== 'All' ? 'No movies match these filters. Choose All or clear your search.' : parent ? 'Add video files to your media folder, then scan the library.' : 'Your little movie shelf is waiting. Ask a parent to approve some favorites.';
+  for (const [name, entries] of visibleFolders) {
+    const card = document.createElement('article'); card.className = 'movie-folder';
+    const button = document.createElement('button'); button.className = 'open-movie-folder';
+    const title = document.createElement('strong'); title.textContent = name;
+    const count = document.createElement('span'); count.textContent = `${entries.length} ${entries.length === 1 ? 'title' : 'titles'}`;
+    button.append(title, count);
+    button.onclick = () => openMovieFolder(name);
+    card.append(button); folderArtwork(card, button, name, entries); $('movies').append(card);
+  }
   for (const movie of movies) {
     const card = document.createElement('article'); card.className = 'movie';
-    const play = document.createElement('button'); play.className = 'play';
+    const play = document.createElement('button'); play.className = 'play'; play.dataset.movieId = String(movie.id);
     const cover = document.createElement('span'); cover.className = 'cover'; cover.textContent = '▶'; cover.setAttribute('aria-hidden','true');
+    const scores = window.movieScoresBanner(movie);
+    if (scores) { cover.removeAttribute('aria-hidden'); play.setAttribute('aria-describedby', scores.id); }
+    function setCover(child) { cover.replaceChildren(child); if (scores) cover.append(scores); }
     function refreshCover() {
       const picture = document.createElement('img'); picture.alt = ''; picture.loading = 'lazy';
-      picture.onload = () => cover.replaceChildren(picture);
-      picture.onerror = () => { cover.textContent = '▶'; };
+      picture.onload = () => setCover(picture);
+      picture.onerror = () => setCover(document.createTextNode('▶'));
       picture.src = `/api/movies/${movie.id}/cover?v=${Date.now()}`;
       // Attach immediately so native lazy loading can observe the image's position.
-      cover.replaceChildren(picture);
+      setCover(picture);
     }
     refreshCover();
     const title = document.createElement('h2'); title.textContent = movie.title;
@@ -152,10 +294,29 @@ function render() {
     }
     play.onclick = () => {
       returnFocus = play; currentMovie = movie; lastSavedAt = resumeAt;
-      $('playing-title').textContent = movie.title; $('resume-message').textContent = resumeAt > 1 ? `Resuming from ${formatTime(resumeAt)}` : '';
-      $('playback-error').hidden = true; $('video').src = `/media/${movie.id}`; $('player').showModal(); $('video').focus(); $('video').play().catch(() => {});
+      desktopMovieReady = false; desktopSaveAllowed = false;
+      show('player'); cinemaPlayer.start(movie);
+      $('video').src = `/media/${movie.id}`; $('video').load(); cinemaPlayer.play();
     };
     card.append(play);
+    const ratings = document.createElement('p');
+    ratings.className = 'movie-rating';
+    const rating = document.createElement('span');
+    const stars = document.createElement('span');
+    stars.className = 'movie-stars';
+    stars.setAttribute('role', 'img');
+    ratings.append(rating, stars);
+    function showRating() {
+      const count = movie.stars || 0;
+      ratings.hidden = !movie.rating && !count;
+      rating.hidden = !movie.rating;
+      rating.textContent = movie.rating ? `Labels: ${movie.rating}` : '';
+      stars.hidden = !count;
+      stars.textContent = '★'.repeat(count) + '☆'.repeat(5 - count);
+      stars.setAttribute('aria-label', `${count} out of 5 stars`);
+    }
+    showRating();
+    card.append(ratings);
     if (parent) {
       const location = document.createElement('p'); location.className = 'source';
       location.textContent = `Location: ${movie.source}`; card.append(location);
@@ -176,7 +337,38 @@ function render() {
           movie.title = name.trim(); render(); $('status').textContent = `Renamed to ${movie.title}.`;
         } catch (error) { report(error); }
       };
-      imageActions.append(rename);
+      const move = document.createElement('button'); move.className = 'icon-button'; move.textContent = '▤';
+      move.dataset.tooltip = 'Move to folder'; move.setAttribute('aria-label', `Move ${movie.title} to folder`);
+      move.onclick = () => {
+        folderMovie = movie;
+        const names = [...new Set(collection.map(entry => entry.folder).filter(Boolean))].sort(titleOrder.compare);
+        $('movie-folder-options').replaceChildren(...names.map(value => Object.assign(document.createElement('option'), {value})));
+        $('movie-folder-input').value = movie.folder || '';
+        $('movie-folder-dialog').showModal(); $('movie-folder-input').select();
+      };
+      const editRating = document.createElement('button');
+      editRating.className = 'icon-button';
+      editRating.textContent = '🏷';
+      editRating.dataset.tooltip = 'Edit rating';
+      editRating.setAttribute('aria-label', `Edit rating for ${movie.title}`);
+      editRating.onclick = async () => {
+        const value = await askMovieRating(movie);
+        if (!value || (value.rating === (movie.rating || '') && value.stars === (movie.stars || 0))) return;
+        editRating.disabled = true;
+        try {
+          await api(`/api/movies/${movie.id}/rating`, value);
+          movie.rating = value.rating || null;
+          movie.stars = value.stars || null;
+          showRating();
+          $('status').textContent = 'Movie rating updated.';
+        } catch (error) {
+          report(error);
+        } finally {
+          editRating.disabled = false;
+          if (editRating.isConnected) editRating.focus();
+        }
+      };
+      imageActions.append(rename, editRating, move);
     }
     const choose = document.createElement('button'); choose.className = 'icon-button'; choose.textContent = '▧'; choose.dataset.tooltip = 'Add or change image';
     choose.setAttribute('aria-label', `Add or change image for ${movie.title}`);
@@ -185,19 +377,10 @@ function render() {
     const picker = document.createElement('input'); picker.type = 'file'; picker.accept = 'image/jpeg,image/png,image/webp'; picker.hidden = true;
     choose.onclick = () => picker.click();
     async function changeCover(file) {
-      if (file && file.size > 8 * 1024 * 1024) { report(new Error('Choose an image smaller than 8 MiB.')); return; }
       choose.disabled = automatic.disabled = true;
       $('status').textContent = file ? `Saving image for ${movie.title}…` : `Finding an automatic image for ${movie.title}…`;
       try {
-        const result = await fetch(`/api/movies/${movie.id}/cover`, {
-          method: file ? 'POST' : 'DELETE', headers: {'X-Requested-With': 'custom-plex', ...(file ? {'Content-Type': file.type || 'application/octet-stream'} : {})},
-          body: file || undefined
-        });
-        if (!result.ok) {
-          if (result.status === 415) throw new Error('Use a valid JPEG, PNG, or WebP image, at most 8192 pixels per side.');
-          if (result.status === 413) throw new Error('Choose an image smaller than 8 MiB.');
-          throw new Error(`Could not change the image (${result.status}). Refresh the library and try again.`);
-        }
+        await saveCover(`/api/movies/${movie.id}/cover`, file);
         refreshCover();
         $('status').textContent = file ? `Image saved for ${movie.title}.` : `Automatic image selected for ${movie.title}. A placeholder remains if no frame is available.`;
       } catch (error) { report(error); }
@@ -219,38 +402,92 @@ function formatTime(seconds) {
  * Routine timeupdate events are throttled to ten-second movement; pause, close,
  * end, and background events force a save.
  */
-async function saveProgress(force = false) {
+function saveProgress(force = false) {
   const video = $('video'); const movie = currentMovie;
-  if (!movie || !Number.isFinite(video.duration) || video.duration <= 0 || !Number.isFinite(video.currentTime)) return;
-  if (!force && Math.abs(video.currentTime - lastSavedAt) < 10) return;
-  lastSavedAt = video.currentTime; movie.position = video.currentTime; movie.duration = video.duration;
-  try { await api(`/api/movies/${movie.id}/progress`, {position: video.ended ? 0 : video.currentTime, duration: video.duration}); if (video.ended) movie.position = null; }
-  catch (error) { if (force) report(error); }
+  if (!movie || !desktopMovieReady || !desktopSaveAllowed || !Number.isFinite(video.duration) || video.duration <= 0 || !Number.isFinite(video.currentTime)) return Promise.resolve();
+  const position = video.ended ? 0 : video.currentTime, duration = video.duration;
+  if (!force && Math.abs(position - lastSavedAt) < 10) return Promise.resolve();
+  lastSavedAt = position; movie.position = position < 1 || position >= duration - 15 ? null : position; movie.duration = duration;
+  desktopSaveQueue = desktopSaveQueue.catch(() => {}).then(() => api(`/api/movies/${movie.id}/progress`, {position, duration})).catch(error => {
+    if (currentMovie === movie) $('playback-status').textContent = 'Could not save playback progress.';
+    else if (force) report(error);
+  });
+  return desktopSaveQueue;
 }
-/** Logs out Parents and clears profile-specific movie state from the page. */
-async function leaveParents() { await api('/api/logout', {}); parent = false; collection = []; $('movies').replaceChildren(); $('search').value = ''; selectedLetter = 'All'; $('movie-alphabet').scrollLeft = 0; }
+function clearProfile() {
+  parent = false;
+  collection = [];
+  currentFolder = null;
+  $('movies').replaceChildren();
+  $('search').value = '';
+  selectedLetter = 'All';
+  $('movie-alphabet').scrollLeft = 0;
+}
+
+/** Ends active Parents access before showing another profile. */
+async function leaveParents() {
+  await api('/api/logout', {});
+  clearProfile();
+}
+$('forget-device').onclick = async () => {
+  try {
+    await api('/api/session', undefined, 'DELETE');
+    clearProfile();
+    show('profiles');
+    $('parents').focus();
+  } catch (error) {
+    report(error);
+  }
+};
 $('baby').onclick = async () => { try { await leaveParents(); await load(); } catch(error) { report(error); } };
-$('parents').onclick = async () => { try { const session = await api('/api/session'); if (session.parent) { parent = true; await load(); } else { show('login'); $('password').focus(); } } catch(error) { report(error); } };
-$('login-form').onsubmit = async event => { event.preventDefault(); const password = $('password').value; $('password').value = ''; try { await api('/api/login', {password}); parent = true; await load(); } catch(error) { report(error); } };
+$('parents').onclick = async () => { try { const session = await api('/api/session', {}); if (session.parent) { parent = true; await load(); } else { $('remember-device').checked = false; show('login'); $('password').focus(); } } catch(error) { report(error); } };
+$('login-form').onsubmit = async event => { event.preventDefault(); const password = $('password').value; $('password').value = ''; try { await api('/api/login', {password, remember: $('remember-device').checked}); parent = true; await load(); } catch(error) { report(error); } };
 $('cancel').onclick = () => { show('profiles'); $('parents').focus(); };
 $('home').onclick = async () => { try { await leaveParents(); show('profiles'); loadStorage(); $('baby').focus(); } catch(error) { report(error); } };
 $('scan').onclick = async () => { $('scan').disabled = true; try { const count = await api('/api/scan', {}); await load(); $('status').textContent = `Library updated: ${count} movies.`; } catch(error) { report(error); } finally { $('scan').disabled = false; } };
 $('search').oninput = render;
-$('close-player').onclick = async () => { await saveProgress(true); $('player').close(); };
-$('player').addEventListener('close', () => { const video = $('video'); video.pause(); video.removeAttribute('src'); video.load(); currentMovie = null; returnFocus?.focus(); render(); });
-$('video').addEventListener('loadedmetadata', () => { const position = Number(currentMovie?.position) || 0; if (position > 1 && position < $('video').duration - 15) $('video').currentTime = position; });
-$('video').addEventListener('timeupdate', () => saveProgress());
-$('video').addEventListener('pause', () => saveProgress(true));
-$('video').addEventListener('ended', () => saveProgress(true));
+const playerVideo = $('video');
+function closeDesktopMovie() {
+  if (!currentMovie) return;
+  const id = currentMovie.id;
+  saveProgress(true);
+  currentMovie = null; desktopMovieReady = false; desktopSaveAllowed = false;
+  cinemaPlayer.reset(); playerVideo.pause(); playerVideo.removeAttribute('src'); playerVideo.load();
+  show('library'); render();
+  (document.querySelector('button.play[data-movie-id="' + id + '"]') || returnFocus || $('search')).focus();
+}
+const cinemaPlayer = window.createCinemaPlayer({
+  onClose: closeDesktopMovie,
+  onSeek: () => { desktopSaveAllowed = true; },
+  onRestart: () => saveProgress(true)
+});
+playerVideo.addEventListener('loadedmetadata', () => {
+  if (!currentMovie) return;
+  const position = Number(currentMovie.position) || 0;
+  if (position > 1 && position < playerVideo.duration - 15) {
+    try { playerVideo.currentTime = position; } catch (_) {}
+  }
+  lastSavedAt = playerVideo.currentTime; desktopMovieReady = true; cinemaPlayer.update();
+});
+playerVideo.addEventListener('playing', () => { if (currentMovie) desktopSaveAllowed = true; });
+playerVideo.addEventListener('timeupdate', () => saveProgress());
+playerVideo.addEventListener('pause', () => saveProgress(true));
+playerVideo.addEventListener('ended', () => saveProgress(true));
 document.addEventListener('visibilitychange', () => { if (document.hidden) saveProgress(true); });
-$('video').onerror = () => { $('playback-error').hidden = false; };
-// Arrow keys move between controls for TV remotes; native video and inputs retain their keys.
+// Remote and keyboard navigation stays inside the integrated player.
 document.addEventListener('keydown', event => {
-  if (!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key) || ['INPUT','VIDEO'].includes(document.activeElement.tagName)) return;
-  const scope = $('player').open ? $('player') : $('photo-viewer').open ? $('photo-viewer') : document;
-  const controls = [...scope.querySelectorAll('button,a,input,video')].filter(el => el.getClientRects().length && !el.disabled);
-  const index = controls.indexOf(document.activeElement);
-  const step = ['ArrowLeft','ArrowUp'].includes(event.key) ? -1 : 1;
+  const playing = !$('player').hidden;
+  const key = event.key, arrows = ['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(key);
+  if (playing) {
+    if (key === 'Escape' || key === 'BrowserBack') { event.preventDefault(); if (!cinemaPlayer.back()) closeDesktopMovie(); return; }
+    if (cinemaPlayer.controlsHidden() && (arrows || key === 'Enter' || key === ' ')) { event.preventDefault(); cinemaPlayer.reveal(); $('toggle-play').focus(); return; }
+    cinemaPlayer.reveal();
+    if (key === 'MediaPlayPause' || (key === ' ' && document.activeElement.tagName !== 'BUTTON' && document.activeElement.tagName !== 'INPUT')) { event.preventDefault(); cinemaPlayer.toggle(); return; }
+  }
+  if (!arrows || (document.activeElement.tagName === 'INPUT' && (!playing || ['ArrowLeft','ArrowRight'].includes(key))) || document.activeElement.tagName === 'VIDEO') return;
+  const scope = playing ? (!$('player-settings').hidden ? $('player-settings') : $('player')) : $('photo-viewer').open ? $('photo-viewer') : document;
+  const controls = [...scope.querySelectorAll('button,a,input,video')].filter(el => el.getClientRects().length && !el.disabled && el.tabIndex >= 0);
+  const index = controls.indexOf(document.activeElement), step = ['ArrowLeft','ArrowUp'].includes(key) ? -1 : 1;
   if (controls.length) { event.preventDefault(); controls[(index + step + controls.length) % controls.length].focus(); }
 });
 $('baby').focus();

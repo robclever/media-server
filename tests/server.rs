@@ -58,6 +58,135 @@ fn setup() -> (tempfile::TempDir, App) {
     (tmp, state)
 }
 #[tokio::test]
+async fn tv_is_default_and_desktop_remains_available() {
+    let (_tmp, state) = setup();
+    let app = router(state);
+    for (path, expected) in [
+        ("/", "Family Cinema TV"),
+        ("/desktop", "Who's watching?"),
+        ("/desktop/", "Photo Album"),
+        ("/tv/app.js", "family library"),
+        ("/tv/style.css", ".tiles"),
+        ("/theme.css", "--accent:#5bb6ad"),
+        ("/slideshow", "slide-options-toggle"),
+        ("/browser-common.js", "X-Requested-With"),
+        ("/app.js", "shared browser controller"),
+    ] {
+        let response = request(&app, "GET", path, "", "").await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(response.headers().contains_key("content-security-policy"));
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body = std::str::from_utf8(&bytes).unwrap();
+        assert!(
+            body.to_lowercase().contains(&expected.to_lowercase()),
+            "{path}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn remembered_device_survives_restart_without_granting_baby_access() {
+    let (tmp, state) = setup();
+    let app = router(state);
+    let response = request(
+        &app,
+        "POST",
+        "/api/login",
+        "",
+        r#"{"password":"long-test-password","remember":true}"#,
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    let mut cookies = response.headers().get_all("set-cookie").iter();
+    let active = cookies.next().unwrap().to_str().unwrap();
+    let remembered = cookies.next().unwrap().to_str().unwrap();
+    assert!(active.contains("Max-Age=28800"));
+    for attribute in [
+        "Path=/api/session",
+        "Max-Age=2592000",
+        "HttpOnly",
+        "SameSite=Strict",
+    ] {
+        assert!(remembered.contains(attribute));
+    }
+    let active = active.split(';').next().unwrap();
+    let remembered = remembered.split(';').next().unwrap();
+    assert_eq!(
+        request(&app, "POST", "/api/logout", active, "{}")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(list(&app, active).await.is_empty());
+    drop(app);
+
+    let reopened = App::open(tmp.path().join("media"), tmp.path().join("data"), false).unwrap();
+    let app = router(reopened.clone());
+    assert!(list(&app, remembered).await.is_empty());
+    let session = request(&app, "GET", "/api/session", remembered, "").await;
+    assert_eq!(
+        session.into_body().collect().await.unwrap().to_bytes(),
+        r#"{"parent":false}"#
+    );
+    let resumed = request(&app, "POST", "/api/session", remembered, "{}").await;
+    assert_eq!(resumed.status(), StatusCode::OK);
+    let new_active = resumed.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_ne!(active, new_active);
+    assert_eq!(list(&app, &new_active).await.len(), 2);
+
+    let both = format!("{new_active}; {remembered}");
+    let forgotten = request(&app, "DELETE", "/api/session", &both, "").await;
+    assert_eq!(forgotten.status(), StatusCode::NO_CONTENT);
+    assert_eq!(forgotten.headers().get_all("set-cookie").iter().count(), 2);
+    assert!(list(&app, &new_active).await.is_empty());
+    let denied = request(&app, "POST", "/api/session", remembered, "{}").await;
+    assert!(denied.headers().get("set-cookie").is_none());
+}
+
+#[tokio::test]
+async fn remembered_device_expires_and_password_reset_revokes_other_devices() {
+    let (tmp, state) = setup();
+    let app = router(state.clone());
+    let login_body = r#"{"password":"long-test-password","remember":true}"#;
+    let mut devices = Vec::new();
+    for _ in 0..2 {
+        let response = request(&app, "POST", "/api/login", "", login_body).await;
+        let cookie = response
+            .headers()
+            .get_all("set-cookie")
+            .iter()
+            .nth(1)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .to_owned();
+        devices.push(cookie);
+    }
+    let db = rusqlite::Connection::open(tmp.path().join("data/library.sqlite3")).unwrap();
+    db.execute(
+        "UPDATE remembered_devices SET expires=0 WHERE token=?1",
+        [devices[0].strip_prefix("remember_parents=").unwrap()],
+    )
+    .unwrap();
+    let expired = request(&app, "POST", "/api/session", &devices[0], "{}").await;
+    assert!(expired.headers().get("set-cookie").is_none());
+    let current = request(&app, "POST", "/api/session", &devices[1], "{}").await;
+    assert!(current.headers().get("set-cookie").is_some());
+    state.set_password("replacement-password").unwrap();
+    let revoked = request(&app, "POST", "/api/session", &devices[1], "{}").await;
+    assert!(revoked.headers().get("set-cookie").is_none());
+}
+
+#[tokio::test]
 async fn authorization_streaming_and_persistence() {
     let (tmp, state) = setup();
     let app = router(state.clone());
@@ -204,6 +333,239 @@ async fn parents_can_rename_movies_and_scans_preserve_the_title() {
         .find(|item| item.id == movie.id)
         .unwrap();
     assert_eq!(renamed.title, "Family Favorite");
+}
+
+#[tokio::test]
+async fn movie_ratings_reject_unauthorized_and_invalid_updates() {
+    let (_tmp, state) = setup();
+    let app = router(state);
+    let cookie = login(&app).await;
+    let movie = list(&app, &cookie).await.remove(0);
+    let path = format!("/api/movies/{}/rating", movie.id);
+    let valid = r#"{"rating":"Family favorite","stars":5}"#;
+    assert_eq!(
+        request(&app, "POST", &path, &cookie, valid).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(&app, "POST", &path, "", r#"{"rating":"","stars":0}"#)
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for invalid in [
+        r#"{"rating":"Too many stars","stars":6}"#.to_owned(),
+        r#"{"rating":"Line\nbreak","stars":1}"#.to_owned(),
+        serde_json::json!({"rating": "a".repeat(41), "stars": 1}).to_string(),
+    ] {
+        assert_eq!(
+            request(&app, "POST", &path, &cookie, &invalid)
+                .await
+                .status(),
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(
+        request(&app, "POST", "/api/movies/99999/rating", &cookie, valid)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND
+    );
+
+    let stored = list(&app, &cookie).await.remove(0);
+    assert_eq!(stored.rating.as_deref(), Some("Family favorite"));
+    assert_eq!(stored.stars, Some(5));
+}
+
+#[tokio::test]
+async fn movie_ratings_survive_reopen_and_can_be_cleared_independently() {
+    let (tmp, state) = setup();
+    let app = router(state);
+    let cookie = login(&app).await;
+    let movie = list(&app, &cookie).await.remove(0);
+    assert_eq!((movie.rating, movie.stars), (None, None));
+    let path = format!("/api/movies/{}/rating", movie.id);
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &path,
+            &cookie,
+            r#"{"rating":" Family favorite ","stars":1}"#,
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    drop(app);
+
+    let reopened = App::open(tmp.path().join("media"), tmp.path().join("data"), false).unwrap();
+    reopened.scan().unwrap();
+    let app = router(reopened);
+    let cookie = login(&app).await;
+    let movies = list(&app, &cookie).await;
+    assert_eq!(movies[0].id, movie.id);
+    assert_eq!(movies[0].rating.as_deref(), Some("Family favorite"));
+    assert_eq!(movies[0].stars, Some(1));
+    assert_eq!((movies[1].rating.as_deref(), movies[1].stars), (None, None));
+
+    assert_eq!(
+        request(&app, "POST", &path, &cookie, r#"{"rating":""}"#)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let stored = list(&app, &cookie).await.remove(0);
+    assert_eq!((stored.rating, stored.stars), (None, Some(1)));
+
+    assert_eq!(
+        request(&app, "POST", &path, &cookie, r#"{"rating":"PG","stars":0}"#,)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let stored = list(&app, &cookie).await.remove(0);
+    assert_eq!(stored.rating.as_deref(), Some("PG"));
+    assert_eq!(stored.stars, None);
+}
+
+#[tokio::test]
+async fn episode_folders_persist_and_respect_movie_approval() {
+    let (tmp, state) = setup();
+    let app = router(state.clone());
+    let cookie = login(&app).await;
+    let movies = list(&app, &cookie).await;
+    let path = format!("/api/movies/{}/folder", movies[0].id);
+    let group = r#"{"name":" Season 1 "}"#;
+    assert_eq!(
+        request(&app, "POST", &path, "", group).await.status(),
+        StatusCode::UNAUTHORIZED
+    );
+    for movie in &movies {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("/api/movies/{}/folder", movie.id),
+                &cookie,
+                group
+            )
+            .await
+            .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let artwork = "/api/movie-folders/cover?name=Season+1";
+    assert_eq!(
+        upload_artwork(&app, artwork, "", cover_image())
+            .await
+            .status(),
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        upload_artwork(&app, artwork, &cookie, cover_image())
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        request(&app, "GET", artwork, "", "").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert!(list(&app, "").await.is_empty());
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &format!("/api/movies/{}/approval", movies[0].id),
+            &cookie,
+            r#"{"approved":true}"#
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    state.scan().unwrap();
+    let reopened =
+        router(App::open(tmp.path().join("media"), tmp.path().join("data"), false).unwrap());
+    let visible = list(&reopened, "").await;
+    assert_eq!(visible.len(), 1);
+    assert_eq!(visible[0].id, movies[0].id);
+    assert_eq!(visible[0].folder.as_deref(), Some("Season 1"));
+    assert!(visible[0].folder_has_cover);
+    let response = request(&reopened, "GET", artwork, "", "").await;
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "image/jpeg");
+    assert_eq!(
+        request(&reopened, "DELETE", artwork, &cookie, "")
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert!(!list(&reopened, "").await[0].folder_has_cover);
+    assert_eq!(
+        request(&reopened, "POST", &path, &cookie, r#"{"name":""}"#)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(list(&reopened, "").await[0].folder, None);
+}
+
+#[tokio::test]
+async fn moving_an_unapproved_movie_into_a_baby_visible_folder_keeps_it_private() {
+    let (_tmp, state) = setup();
+    let app = router(state);
+    let parents = login(&app).await;
+    let movies = list(&app, &parents).await;
+    let family = &movies[0];
+    let private = &movies[1];
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &format!("/api/movies/{}/approval", family.id),
+            &parents,
+            r#"{"approved":true}"#,
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    for movie in [family, private] {
+        assert_eq!(
+            request(
+                &app,
+                "POST",
+                &format!("/api/movies/{}/folder", movie.id),
+                &parents,
+                r#"{"name":"Family folder"}"#,
+            )
+            .await
+            .status(),
+            StatusCode::NO_CONTENT
+        );
+    }
+    let visible = list(&app, "").await;
+    assert_eq!(
+        visible.iter().map(|movie| movie.id).collect::<Vec<_>>(),
+        [family.id]
+    );
+    assert_eq!(visible[0].folder.as_deref(), Some("Family folder"));
+    let private_url = format!("/media/{}", private.id);
+    assert_eq!(
+        request(&app, "GET", &private_url, "", "").await.status(),
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        request(&app, "GET", &private_url, &parents, "")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    let stored = list(&app, &parents).await;
+    assert!(!stored[1].approved);
+    assert_eq!(stored[1].folder.as_deref(), Some("Family folder"));
 }
 
 #[tokio::test]
@@ -528,11 +890,20 @@ async fn upload_cover(
     cookie: &str,
     bytes: Vec<u8>,
 ) -> axum::response::Response {
+    upload_artwork(app, &format!("/api/movies/{id}/cover"), cookie, bytes).await
+}
+
+async fn upload_artwork(
+    app: &Router,
+    path: &str,
+    cookie: &str,
+    bytes: Vec<u8>,
+) -> axum::response::Response {
     app.clone()
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/movies/{id}/cover"))
+                .uri(path)
                 .header("cookie", cookie)
                 .header("x-requested-with", "custom-plex")
                 .header("content-type", "image/jpeg")
@@ -663,4 +1034,51 @@ async fn sidecar_covers_work_and_cannot_escape_the_media_root() {
             StatusCode::NOT_FOUND
         );
     }
+}
+
+#[tokio::test]
+async fn public_scores_are_cached_per_movie_title_and_respect_catalog_visibility() {
+    let (tmp, state) = setup();
+    let app = router(state);
+    let cookie = login(&app).await;
+    let before = list(&app, &cookie).await;
+    let family = before.iter().find(|m| m.title == "Family").unwrap();
+    let private = before.iter().find(|m| m.title == "Private").unwrap();
+    assert!(family.imdb_rating.is_none() && family.metascore.is_none());
+    let db = rusqlite::Connection::open(tmp.path().join("data/library.sqlite3")).unwrap();
+    db.execute("INSERT INTO movie_metadata VALUES (?1,'Family','tt1234567',8.2,NULL,1,9999999999,'matched')",[family.id]).unwrap();
+    db.execute("INSERT INTO movie_metadata VALUES (?1,'Private','tt1234568',7.4,81,1,9999999999,'matched')",[private.id]).unwrap();
+    db.execute("UPDATE movies SET approved=1 WHERE id=?1", [family.id])
+        .unwrap();
+    let public = list(&app, "").await;
+    assert_eq!(public.len(), 1);
+    assert_eq!(public[0].imdb_rating, Some(8.2));
+    assert_eq!(public[0].metascore, None);
+    let full = list(&app, &cookie).await;
+    assert_eq!(
+        full.iter().find(|m| m.id == private.id).unwrap().metascore,
+        Some(81)
+    );
+    assert_eq!(
+        request(&app, "POST", "/api/scan", &cookie, "{}")
+            .await
+            .status(),
+        StatusCode::OK
+    );
+    assert_eq!(list(&app, "").await[0].imdb_rating, Some(8.2));
+    assert_eq!(
+        request(
+            &app,
+            "POST",
+            &format!("/api/movies/{}/title", family.id),
+            &cookie,
+            r#"{"name":"Renamed"}"#
+        )
+        .await
+        .status(),
+        StatusCode::NO_CONTENT
+    );
+    let renamed = list(&app, "").await;
+    assert_eq!(renamed[0].title, "Renamed");
+    assert!(renamed[0].imdb_rating.is_none() && renamed[0].metascore.is_none());
 }

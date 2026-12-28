@@ -3,6 +3,16 @@
 (() => {
   const dialog = $('slideshow-player');
   const screen = $('slideshow-screen');
+  const standalone = document.body.classList.contains('slideshow-page');
+  if (standalone) {
+    const toggle = $('slide-options-toggle');
+    toggle.hidden = false;
+    toggle.onclick = () => {
+      const open = screen.classList.toggle('settings-open');
+      toggle.setAttribute('aria-expanded', String(open));
+    };
+    if (!screen.requestFullscreen || !document.fullscreenEnabled) $('slide-fullscreen').hidden = true;
+  }
   let slides = [], index = 0, timer, playing = true, generation = 0;
   const preferences = { interval: '5', effect: 'none', duration: '600', shuffle: 'off', captions: 'off' };
   let transition, animateNext = false, captionTimer;
@@ -115,7 +125,9 @@
       const result = await api('/api/slideshow');
       if (version !== generation || playlistRequest !== playlistVersion || !dialog.open) return;
       originalSlides = result; reorder();
-      if (!slides.length) $('slide-status').textContent = 'No photos selected. Open Photo Album and choose “Use in slideshow” on an album with photos.';
+      if (!slides.length) $('slide-status').textContent = standalone
+        ? 'No photos selected. Open Slideshow settings, then Albums, presets & music to choose an album.'
+        : 'No photos selected. Open Photo Album and choose “Use in slideshow” on an album with photos.';
       render();
     } catch (error) {
       if (version === generation && dialog.open) $('slide-status').textContent = `Unable to load slideshow: ${error.message}`;
@@ -240,7 +252,7 @@
       else throw new Error('Fullscreen is unavailable in this browser.');
     } catch (_) { $('slide-status').textContent = 'Fullscreen is unavailable. You can continue playing in this window.'; }
   };
-  $('slide-exit-fullscreen').onclick = () => document.exitFullscreen().catch(report);
+  $('slide-exit-fullscreen').onclick = () => document.exitFullscreen().catch(error => { $('slide-status').textContent = error.message; });
   document.addEventListener('fullscreenchange', () => {
     if (document.fullscreenElement === screen) $('slide-exit-fullscreen').focus();
     else if (dialog.open) $('slide-fullscreen').focus();
@@ -260,7 +272,9 @@
     $('slide-image').removeAttribute('src');
     if (document.fullscreenElement === screen) document.exitFullscreen().catch(() => {});
     document.body.classList.remove('slideshow-open');
-    $('start-slideshow').focus();
+    if (standalone) location.replace('/');
+    else $('start-slideshow').focus();
   });
   document.addEventListener('visibilitychange', schedule);
+  if (standalone) $('start-slideshow').click();
 })();

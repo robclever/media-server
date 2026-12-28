@@ -4,6 +4,13 @@ A Rust media server for a home DVD library, with a TV-friendly web interface, an
 
 This is a standalone Plex-like application. It does not use official Plex clients or Plex accounts.
 
+## Two interfaces
+
+- **TV / projector (default):** open the server's ordinary root URL `/`. It opens in the approved-only Family library, with one left/right scrolling shelf, folders, search, a Continue watching filter, and remote-friendly playback. Portrait phones automatically use a two-column poster grid with vertical scrolling and a compact menu. TV cards fit the visible browser width and height (including browser zoom); the Fullscreen control appears when the device supports the Web Fullscreen API. Physical optical zoom and browser chrome remain controlled by the projector. Select Parents explicitly to unlock the full library.
+- **Desktop / management:** choose **Desktop & photos** in the TV header or open `/desktop`. The original Baby, Parents, Photo Album, slideshow, scanning, approvals, ratings, folder and cover management remain here. Select **TV view** to switch back.
+- Both use the same backend and shared resume positions; the TV view does not add a new database or weaken parental controls. It begins in Family mode even if a desktop session cookie is already present.
+
+
 ## Project documentation
 
 - [Architecture](docs/ARCHITECTURE.md): Rust configuration and startup, shared state, runtime components, request flow, persistence, filesystems, authentication, and deployment design.
@@ -39,7 +46,7 @@ docker compose ps
 The image was already built during implementation. If Docker reports that `custom-plex:local` is missing, run `docker compose build` and repeat the startup command. Do not overwrite your existing `.env` when resuming.
 
 1. If you have not chosen the parents password yet, run `docker compose exec app custom-plex set-password`. Setting it again resets the password and signs out existing parents sessions.
-2. Open [localhost:8080](http://localhost:8080), choose **Parents**, and sign in.
+2. Open [localhost:8080/desktop](http://localhost:8080/desktop), choose **Parents**, and sign in.
 3. Click **Scan library**. The generated **Playback-Test** sample should appear.
 4. Play it and try seeking. It is an eight-second test pattern with a tone, not a DVD movie.
 5. Click **Add to Baby**. The button should read **Available to Baby**.
@@ -85,7 +92,7 @@ cargo run --locked
 
 The password command prompts twice, without displaying the password. Use at least 12 characters. There is no default password and no browser-based account bootstrap. Run the same command to reset a forgotten password; it invalidates every parent session.
 
-Open [localhost:8080](http://localhost:8080). Choose **Parents**, enter your password, and use **Add to Baby** on appropriate titles. **Switch profile** signs out; choosing Baby also clears the parent session in that browser.
+Open [localhost:8080/desktop](http://localhost:8080/desktop). Choose **Parents**, enter your password, and use **Add to Baby** on appropriate titles. **Switch profile** signs out; choosing Baby also clears the parent session in that browser.
 
 `.env` is loaded automatically. Stop the local server with Ctrl+C. If Docker is already using port 8080, stop it or run `APP_BIND=127.0.0.1:8081 cargo run --locked` and open port 8081.
 
@@ -152,16 +159,16 @@ With MakeMKV and FFmpeg installed, run this from the repository root to rip a
 Blu-ray and create an MP4:
 
 ```sh
-python3 scripts/rip_scripts/rip_bluray.py --drive 1
+python3 scripts/ripping/rip_bluray.py --drive 1
 ```
 
 Drive `1` is the BU40N Blu-ray drive on the current two-drive setup. The script
 selects the largest title and saves the original MKV, a native-resolution MP4,
-and a log in a new folder under `scripts/rip_scripts/output/`. Add `--scan` to
+and a log in a new folder under `scripts/ripping/output/`. Add `--scan` to
 list titles without ripping, `--title NUMBER` to select a title, or `--mkv-only`
 to skip conversion and preserve original HDR for UHD discs.
 
-See the [one-command Blu-ray guide](scripts/rip_scripts/README.md) for more
+See the [one-command Blu-ray guide](scripts/ripping/README.md) for more
 options and the [DVD and Blu-ray ripping guide](scripts/ripping/README.md) for
 the existing DVD workflow and publishing instructions.
 
@@ -403,6 +410,8 @@ Choose **Photo Album** on the profile screen. No password is required to view al
 ### Manage names, descriptions, albums, and photos
 
 - In **Parents**, use the pencil icon on a movie card to rename its title. The display title is stored in the database and remains after rescans; the video filename is unchanged. Baby sees the renamed title after the movie is approved.
+- In **Parents**, use **Move to folder** on each episode card. Enter the same folder name to group episodes together, then open the folder from the movie shelf. Clear the name to return an episode to the main shelf. The Baby profile only displays folders containing approved titles, and shows only those approved titles inside.
+- In **Parents**, choose **Add or change folder image** on a folder card to upload JPEG, PNG, or WebP artwork. Use **Remove folder image** to return to the folder icon.
 - Album cards have small rename, description, and trash icons along their lower edge. Hover over an icon, or move keyboard focus to it, to see its text tooltip. Renaming changes the display name. The description icon opens a multiline field for up to 2,000 characters. Deleting an album asks for confirmation and permanently removes the album, every photo in it, and each stored original/preview/thumbnail.
 - Open a photo to find an always-visible **Photo description** field below the picture. Enter up to 2,000 characters and choose **Save description**; the saved text returns whenever that photo is opened. Small rename, plus/move, and trash icons remain at the bottom of the preview. Rename changes its display title without renaming the stored file. Move opens the available album list; the most recently opened, created, uploaded-to, or moved-to album is offered first. The current album is omitted.
 - Deleting a photo asks for confirmation and permanently removes its original plus generated browsing images. These deletions do not have an in-app trash or undo. Back up the photo storage and database together.
@@ -594,7 +603,9 @@ The same interactive command resets the password later. For an automated, isolat
 
 Visit `http://<pi-ip-address>:8080`. `http://raspberrypi.local:8080` also works when the hostname and network discovery are supported by the TV. Reserve the Pi's IP in your router for a stable address.
 
-The TV needs a web browser with HTML5 video support. Arrow keys move between interface controls; Enter activates them. Inputs and the native video player keep their own key handling. A TV without a suitable browser needs a separate browser-capable device.
+The TV needs a web browser with HTML5 video support. Arrow keys move between interface controls; Enter activates them. Range sliders retain left/right key handling. The integrated player uses the same controls on TV, mobile and desktop; press OK or move the remote to reveal controls after they fade. A TV without a suitable browser needs a separate browser-capable device.
+
+To play a movie on a TV from your phone, open the movie and open **Playback settings**, then select **Stream to device**. The button appears in browsers with a remote playback picker, such as Safari with AirPlay. Connect the phone and TV to the same network and choose a compatible receiver. For receivers that fetch the movie directly, use an approved title and open the app at a network address the receiver can reach. Unapproved movies require a Parents session.
 
 Sign in as Parents, scan the library, and approve titles. Then switch to Baby and verify playback, seeking, fullscreen, remote navigation, and audio on the actual hardware. The deployment restarts automatically after a Pi reboot when Docker and the storage mounts are available.
 

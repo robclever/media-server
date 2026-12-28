@@ -15,6 +15,7 @@
 #![warn(missing_docs)]
 
 mod covers;
+mod metadata;
 mod photos;
 mod playback;
 mod slideshow;
@@ -56,6 +57,8 @@ pub struct App {
     photos: PathBuf,
     attempts: Arc<Mutex<Vec<i64>>>,
     cover_work: Arc<tokio::sync::Semaphore>,
+    metadata_key: Option<Arc<str>>,
+    metadata_work: Arc<std::sync::atomic::AtomicU8>,
 }
 /// Returns Unix time in whole seconds for sessions and rate limiting.
 fn now() -> i64 {
@@ -120,14 +123,13 @@ impl App {
         let mut db = Connection::open(data.join("library.sqlite3"))?;
         db.busy_timeout(std::time::Duration::from_secs(5))?;
         db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA foreign_keys=ON; CREATE TABLE IF NOT EXISTS account (id INTEGER PRIMARY KEY CHECK(id=1), hash TEXT NOT NULL); CREATE TABLE IF NOT EXISTS sessions (token TEXT PRIMARY KEY, expires INTEGER NOT NULL); CREATE TABLE IF NOT EXISTS movies (id INTEGER PRIMARY KEY, path TEXT UNIQUE NOT NULL, title TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, present INTEGER NOT NULL DEFAULT 1);")?;
+        db.execute_batch("CREATE TABLE IF NOT EXISTS remembered_devices (token TEXT PRIMARY KEY, expires INTEGER NOT NULL);")?;
         // Rebuild the legacy unique-path table atomically, retaining movie IDs and approvals.
-        let has_source: bool = db
+        let movie_columns = db
             .prepare("PRAGMA table_info(movies)")?
             .query_map([], |r| r.get::<_, String>(1))?
-            .collect::<Result<Vec<_>, _>>()?
-            .iter()
-            .any(|name| name == "source");
-        if !has_source {
+            .collect::<Result<Vec<_>, _>>()?;
+        if !movie_columns.iter().any(|name| name == "source") {
             let tx = db.transaction()?;
             tx.execute_batch("ALTER TABLE movies RENAME TO movies_legacy;
                 CREATE TABLE movies (id INTEGER PRIMARY KEY, source TEXT NOT NULL, path TEXT NOT NULL, title TEXT NOT NULL, approved INTEGER NOT NULL DEFAULT 0, present INTEGER NOT NULL DEFAULT 1, UNIQUE(source,path));
@@ -135,8 +137,27 @@ impl App {
                 DROP TABLE movies_legacy;")?;
             tx.commit()?;
         }
+        if !movie_columns.iter().any(|name| name == "rating") {
+            db.execute_batch("ALTER TABLE movies ADD COLUMN rating TEXT;")?;
+        }
+        if !movie_columns.iter().any(|name| name == "stars") {
+            db.execute_batch(
+                "ALTER TABLE movies ADD COLUMN stars INTEGER CHECK(stars BETWEEN 1 AND 5);",
+            )?;
+        }
         db.execute_batch("CREATE TABLE IF NOT EXISTS covers (movie_id INTEGER PRIMARY KEY, fingerprint TEXT NOT NULL, jpeg BLOB NOT NULL);")?;
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS movie_folders (
+            movie_id INTEGER PRIMARY KEY REFERENCES movies(id) ON DELETE CASCADE,
+            name TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS folder_covers (
+            name TEXT PRIMARY KEY,
+            jpeg BLOB NOT NULL
+        );",
+        )?;
         playback::initialize(&db)?;
+        metadata::initialize(&db)?;
         let photos = photos::initialize(&db, &data)?;
         slideshow::initialize(&db)?;
         // Removed sources must never remain visible between startup and the first scan.
@@ -161,7 +182,22 @@ impl App {
             photos,
             attempts: Arc::new(Mutex::new(Vec::new())),
             cover_work: Arc::new(tokio::sync::Semaphore::new(1)),
+            metadata_key: None,
+            metadata_work: Arc::new(std::sync::atomic::AtomicU8::new(0)),
         })
+    }
+    /// Enables optional OMDb movie-rating enrichment with a private API key.
+    pub fn with_metadata_key(mut self, key: String) -> Self {
+        let key = key.trim();
+        if !key.is_empty() {
+            self.metadata_key = Some(Arc::from(key));
+        }
+        self
+    }
+    /// Queues a best-effort background metadata refresh on the Tokio runtime.
+    /// The scan, startup, and playback do not wait for Internet lookups.
+    pub fn queue_metadata_refresh(&self) {
+        metadata::queue(self.clone());
     }
     /// Hashes and stores the Parents password and revokes every active session.
     ///
@@ -180,6 +216,7 @@ impl App {
             [&hash],
         )?;
         tx.execute("DELETE FROM sessions", [])?;
+        tx.execute("DELETE FROM remembered_devices", [])?;
         tx.commit()?;
         Ok(())
     }
@@ -226,7 +263,7 @@ impl App {
     }
     /// Checks whether the request carries an unexpired Parents session.
     fn parent(&self, headers: &HeaderMap) -> bool {
-        let Some(token) = cookie(headers) else {
+        let Some(token) = cookie(headers, "session") else {
             return false;
         };
         self.db
@@ -241,13 +278,14 @@ impl App {
     }
 }
 /// Extracts the application session token from a Cookie header.
-fn cookie(headers: &HeaderMap) -> Option<&str> {
+fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     headers
         .get(header::COOKIE)?
         .to_str()
         .ok()?
         .split(';')
-        .find_map(|s| s.trim().strip_prefix("session="))
+        .filter_map(|entry| entry.trim().split_once('='))
+        .find_map(|(key, value)| (key == name && !value.is_empty()).then_some(value))
 }
 /// Applies the state-change header check and common browser security headers.
 async fn protections(req: Request, next: Next) -> Response {
@@ -271,6 +309,22 @@ async fn protections(req: Request, next: Next) -> Response {
     h.insert("content-security-policy", HeaderValue::from_static("default-src 'self'; script-src 'self'; style-src 'self'; media-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
     response
 }
+/// Renders the shared slideshow controls without duplicating their markup.
+fn with_slideshow_dialog(page: &str) -> String {
+    page.replace(
+        "<!-- SHARED_SLIDESHOW_DIALOG -->",
+        include_str!("../web/slideshow-dialog.html"),
+    )
+}
+
+/// Embeds one shared cinema player in both movie-library layouts.
+fn with_cinema_player(page: &str) -> String {
+    page.replace(
+        "<!-- SHARED_CINEMA_PLAYER -->",
+        include_str!("../web/cinema-player.html"),
+    )
+}
+
 /// Builds the complete HTTP router, including embedded web assets and APIs.
 ///
 /// State-changing requests are protected by the `X-Requested-With:
@@ -280,7 +334,63 @@ pub fn router(app: App) -> Router {
     Router::new()
         .route(
             "/",
-            get(|| async { Html(include_str!("../web/index.html")) }),
+            get(|| async { Html(with_cinema_player(include_str!("../web/tv/index.html"))) }),
+        )
+        .route(
+            "/desktop",
+            get(|| async {
+                Html(with_cinema_player(&with_slideshow_dialog(include_str!(
+                    "../web/index.html"
+                ))))
+            }),
+        )
+        .route(
+            "/desktop/",
+            get(|| async {
+                Html(with_cinema_player(&with_slideshow_dialog(include_str!(
+                    "../web/index.html"
+                ))))
+            }),
+        )
+        .route(
+            "/tv/app.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/tv/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/theme.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css")],
+                    include_str!("../web/theme.css"),
+                )
+            }),
+        )
+        .route(
+            "/tv/style.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css")],
+                    include_str!("../web/tv/style.css"),
+                )
+            }),
+        )
+        .route(
+            "/slideshow",
+            get(|| async { Html(with_slideshow_dialog(include_str!("../web/slideshow.html"))) }),
+        )
+        .route(
+            "/browser-common.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/browser-common.js"),
+                )
+            }),
         )
         .route(
             "/app.js",
@@ -288,6 +398,33 @@ pub fn router(app: App) -> Router {
                 (
                     [(header::CONTENT_TYPE, "text/javascript")],
                     include_str!("../web/app.js"),
+                )
+            }),
+        )
+        .route(
+            "/cinema-player.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/javascript")],
+                    include_str!("../web/cinema-player.js"),
+                )
+            }),
+        )
+        .route(
+            "/cinema-player.css",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "text/css")],
+                    include_str!("../web/cinema-player.css"),
+                )
+            }),
+        )
+        .route(
+            "/movie-scores.js",
+            get(|| async {
+                (
+                    [(header::CONTENT_TYPE, "application/javascript")],
+                    include_str!("../web/movie-scores.js"),
                 )
             }),
         )
@@ -314,14 +451,26 @@ pub fn router(app: App) -> Router {
         .merge(playback::routes())
         .merge(storage::routes())
         .route("/health", get(|| async { "ok" }))
-        .route("/api/session", get(session))
+        .route(
+            "/api/session",
+            get(session).post(resume_session).delete(forget_device),
+        )
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/movies", get(movies))
         .route("/api/scan", post(scan))
         .route("/api/movies/{id}/approval", post(approve))
         .route("/api/movies/{id}/title", post(rename_movie))
+        .route("/api/movies/{id}/rating", post(rate_movie))
+        .route("/api/movies/{id}/folder", post(move_movie))
         .route("/media/{id}", get(stream))
+        .route(
+            "/api/movie-folders/cover",
+            get(covers::get_folder)
+                .post(covers::upload_folder)
+                .delete(covers::reset_folder)
+                .layer(axum::extract::DefaultBodyLimit::max(covers::MAX_UPLOAD)),
+        )
         .route(
             "/api/movies/{id}/cover",
             get(covers::get)
@@ -345,7 +494,26 @@ async fn session(State(app): State<App>, headers: HeaderMap) -> Json<Session> {
 #[derive(Deserialize)]
 struct Login {
     password: String,
+    #[serde(default)]
+    remember: bool,
 }
+
+const SESSION_SECONDS: i64 = 8 * 60 * 60;
+const REMEMBER_SECONDS: i64 = 30 * 24 * 60 * 60;
+const REMEMBER_COOKIE: &str = "remember_parents";
+const REMEMBER_PATH: &str = "/api/session";
+
+fn session_token() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn session_cookie(app: &App, name: &str, token: &str, path: &str, max_age: i64) -> String {
+    let secure = if app.secure { "; Secure" } else { "" };
+    format!("{name}={token}; HttpOnly; SameSite=Strict; Path={path}; Max-Age={max_age}{secure}")
+}
+
 /// Verifies the Parents password and creates an eight-hour session cookie.
 async fn login(State(app): State<App>, Json(input): Json<Login>) -> ApiResult<Response> {
     {
@@ -376,31 +544,89 @@ async fn login(State(app): State<App>, Json(input): Json<Login>) -> ApiResult<Re
     if !valid {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    let token = session_token();
+    let remembered = input.remember.then(session_token);
     {
-        let db = app.db.lock().unwrap();
-        db.execute("DELETE FROM sessions WHERE expires<=?1", [now()])
+        let mut db = app.db.lock().unwrap();
+        let tx = db.transaction().map_err(internal)?;
+        let issued_at = now();
+        tx.execute("DELETE FROM sessions WHERE expires<=?1", [issued_at])
             .map_err(internal)?;
         // Atomically reject a login if the password was reset while hashing.
-        let inserted = db.execute(
+        let inserted = tx.execute(
             "INSERT INTO sessions SELECT ?1, ?2 WHERE EXISTS(SELECT 1 FROM account WHERE id=1 AND hash=?3)",
-            params![token, now() + 28800, verified_hash],
+            params![token, issued_at + SESSION_SECONDS, verified_hash],
         ).map_err(internal)?;
         if inserted == 0 {
             return Err(StatusCode::UNAUTHORIZED);
         }
+        if let Some(device) = &remembered {
+            tx.execute(
+                "DELETE FROM remembered_devices WHERE expires<=?1",
+                [issued_at],
+            )
+            .map_err(internal)?;
+            tx.execute(
+                "INSERT INTO remembered_devices VALUES (?1, ?2)",
+                params![device, issued_at + REMEMBER_SECONDS],
+            )
+            .map_err(internal)?;
+        }
+        tx.commit().map_err(internal)?;
     }
-    let cookie = format!(
-        "session={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800{}",
-        if app.secure { "; Secure" } else { "" }
-    );
-    Ok(([(header::SET_COOKIE, cookie)], StatusCode::NO_CONTENT).into_response())
+    let mut response = (
+        [(
+            header::SET_COOKIE,
+            session_cookie(&app, "session", &token, "/", SESSION_SECONDS),
+        )],
+        StatusCode::NO_CONTENT,
+    )
+        .into_response();
+    if let Some(device) = remembered {
+        let cookie = session_cookie(
+            &app,
+            REMEMBER_COOKIE,
+            &device,
+            REMEMBER_PATH,
+            REMEMBER_SECONDS,
+        );
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, cookie.parse().map_err(internal)?);
+    }
+    Ok(response)
 }
-/// Deletes the current server-side session and expires its browser cookie.
+
+/// Restores Parents access only when the device explicitly opens that profile.
+async fn resume_session(State(app): State<App>, headers: HeaderMap) -> ApiResult<Response> {
+    if app.parent(&headers) {
+        return Ok(Json(Session { parent: true }).into_response());
+    }
+    let Some(device) = cookie(&headers, REMEMBER_COOKIE) else {
+        return Ok(Json(Session { parent: false }).into_response());
+    };
+    let token = session_token();
+    let issued_at = now();
+    let changed = app.db.lock().unwrap().execute(
+        "INSERT INTO sessions SELECT ?1, MIN(expires, ?2) FROM remembered_devices WHERE token=?3 AND expires>?4",
+        params![token, issued_at + SESSION_SECONDS, device, issued_at],
+    ).map_err(internal)?;
+    if changed == 0 {
+        return Ok(Json(Session { parent: false }).into_response());
+    }
+    Ok((
+        [(
+            header::SET_COOKIE,
+            session_cookie(&app, "session", &token, "/", SESSION_SECONDS),
+        )],
+        Json(Session { parent: true }),
+    )
+        .into_response())
+}
+
+/// Ends the active Parents session when switching profiles.
 async fn logout(State(app): State<App>, headers: HeaderMap) -> ApiResult<Response> {
-    if let Some(token) = cookie(&headers) {
+    if let Some(token) = cookie(&headers, "session") {
         app.db
             .lock()
             .unwrap()
@@ -410,11 +636,38 @@ async fn logout(State(app): State<App>, headers: HeaderMap) -> ApiResult<Respons
     Ok((
         [(
             header::SET_COOKIE,
-            "session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0",
+            session_cookie(&app, "session", "", "/", 0),
         )],
         StatusCode::NO_CONTENT,
     )
         .into_response())
+}
+
+/// Signs out and revokes the remembered credential for this browser.
+async fn forget_device(State(app): State<App>, headers: HeaderMap) -> ApiResult<Response> {
+    {
+        let mut db = app.db.lock().unwrap();
+        let tx = db.transaction().map_err(internal)?;
+        if let Some(token) = cookie(&headers, "session") {
+            tx.execute("DELETE FROM sessions WHERE token=?1", [token])
+                .map_err(internal)?;
+        }
+        if let Some(device) = cookie(&headers, REMEMBER_COOKIE) {
+            tx.execute("DELETE FROM remembered_devices WHERE token=?1", [device])
+                .map_err(internal)?;
+        }
+        tx.commit().map_err(internal)?;
+    }
+    let mut response = StatusCode::NO_CONTENT.into_response();
+    for cookie in [
+        session_cookie(&app, "session", "", "/", 0),
+        session_cookie(&app, REMEMBER_COOKIE, "", REMEMBER_PATH, 0),
+    ] {
+        response
+            .headers_mut()
+            .append(header::SET_COOKIE, cookie.parse().map_err(internal)?);
+    }
+    Ok(response)
 }
 #[derive(Serialize, Deserialize)]
 /// Movie metadata returned by `GET /api/movies`.
@@ -423,8 +676,20 @@ pub struct Movie {
     pub id: i64,
     /// Editable catalog title.
     pub title: String,
+    /// Optional family-defined rating label.
+    pub rating: Option<String>,
+    /// Optional rating from one to five stars.
+    pub stars: Option<u8>,
+    /// Cached IMDb audience rating (1–10), when known.
+    pub imdb_rating: Option<f64>,
+    /// Cached Metacritic professional critic score (0–100), when known.
+    pub metascore: Option<u8>,
     /// Configured media-source name containing the file.
     pub source: String,
+    /// Optional display folder shared by episodes in the catalog.
+    pub folder: Option<String>,
+    /// Whether the folder has an uploaded cover.
+    pub folder_has_cover: bool,
     /// Whether anonymous Baby users may see and stream the movie.
     pub approved: bool,
     /// Shared resume position in seconds, when one is saved.
@@ -436,7 +701,7 @@ pub struct Movie {
 async fn movies(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Vec<Movie>>> {
     let parent = app.parent(&headers);
     let db = app.db.lock().unwrap();
-    let mut stmt = db.prepare("SELECT m.id,m.title,m.approved,m.source,p.position,p.duration FROM movies m LEFT JOIN playback_progress p ON p.movie_id=m.id WHERE m.present=1 AND (m.approved=1 OR ?1) ORDER BY m.title COLLATE NOCASE").map_err(internal)?;
+    let mut stmt = db.prepare("SELECT m.id,m.title,m.approved,m.source,p.position,p.duration,f.name,EXISTS(SELECT 1 FROM folder_covers c WHERE c.name=f.name),m.rating,m.stars,e.imdb_rating,e.metascore FROM movies m LEFT JOIN movie_metadata e ON e.movie_id=m.id AND e.title=m.title LEFT JOIN playback_progress p ON p.movie_id=m.id LEFT JOIN movie_folders f ON f.movie_id=m.id WHERE m.present=1 AND (m.approved=1 OR ?1) ORDER BY m.title COLLATE NOCASE").map_err(internal)?;
     let rows = stmt
         .query_map([parent], |r| {
             Ok(Movie {
@@ -446,6 +711,12 @@ async fn movies(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<Ve
                 source: r.get(3)?,
                 position: r.get(4)?,
                 duration: r.get(5)?,
+                folder: r.get(6)?,
+                folder_has_cover: r.get(7)?,
+                rating: r.get(8)?,
+                stars: r.get(9)?,
+                imdb_rating: r.get(10)?,
+                metascore: r.get(11)?,
             })
         })
         .map_err(internal)?
@@ -458,12 +729,13 @@ async fn scan(State(app): State<App>, headers: HeaderMap) -> ApiResult<Json<usiz
     if !app.parent(&headers) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    Ok(Json(
-        tokio::task::spawn_blocking(move || app.scan())
-            .await
-            .map_err(internal)?
-            .map_err(internal)?,
-    ))
+    let scanner = app.clone();
+    let count = tokio::task::spawn_blocking(move || scanner.scan())
+        .await
+        .map_err(internal)?
+        .map_err(internal)?;
+    app.queue_metadata_refresh();
+    Ok(Json(count))
 }
 #[derive(Deserialize)]
 struct Approval {
@@ -505,6 +777,88 @@ async fn rename_movie(
         .map_err(internal)?;
     if changed == 0 {
         return Err(StatusCode::NOT_FOUND);
+    }
+    app.queue_metadata_refresh();
+    Ok(StatusCode::NO_CONTENT)
+}
+#[derive(Deserialize)]
+struct MovieRating {
+    rating: String,
+    // Omitted stars preserve the previous value. Zero clears the rating.
+    stars: Option<u8>,
+}
+
+/// Sets or clears the custom label and star rating for a present movie.
+async fn rate_movie(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Json(input): Json<MovieRating>,
+) -> ApiResult<StatusCode> {
+    if !app.parent(&headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let rating = input.rating.trim();
+    let rating = if rating.is_empty() {
+        None
+    } else if valid_name(rating, 40) {
+        Some(rating)
+    } else {
+        return Err(StatusCode::BAD_REQUEST);
+    };
+    if input.stars.is_some_and(|stars| stars > 5) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let changed = app
+        .db
+        .lock()
+        .unwrap()
+        .execute(
+            "UPDATE movies SET rating=?1, stars=CASE WHEN ?2 IS NULL THEN stars ELSE NULLIF(?2,0) END WHERE id=?3 AND present=1",
+            params![rating, input.stars, id],
+        )
+        .map_err(internal)?;
+    if changed == 0 {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Changes a present movie's display folder without touching its file.
+async fn move_movie(
+    State(app): State<App>,
+    Path(id): Path<i64>,
+    headers: HeaderMap,
+    Json(input): Json<Rename>,
+) -> ApiResult<StatusCode> {
+    if !app.parent(&headers) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    let name = input.name.trim();
+    if !name.is_empty() && !valid_name(name, 255) {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    let db = app.db.lock().unwrap();
+    let present: bool = db
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM movies WHERE id=?1 AND present=1)",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(internal)?;
+    if !present {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    if name.is_empty() {
+        db.execute("DELETE FROM movie_folders WHERE movie_id=?1", [id])
+            .map_err(internal)?;
+    } else {
+        db.execute(
+            "INSERT INTO movie_folders(movie_id,name) VALUES(?1,?2)
+             ON CONFLICT(movie_id) DO UPDATE SET name=excluded.name",
+            params![id, name],
+        )
+        .map_err(internal)?;
     }
     Ok(StatusCode::NO_CONTENT)
 }

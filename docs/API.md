@@ -10,6 +10,10 @@ X-Requested-With: custom-plex
 
 Missing this header returns `403 Forbidden`. Parents authentication uses the `session` cookie returned by login.
 
+## Browser interfaces
+
+`GET /` serves the projector/TV interface. `GET /desktop` serves the existing full management and Photo Album interface (`/desktop/` also works). Both use the same JSON, media, permissions and progress APIs below. The TV view's embedded assets are `/tv/app.js` and `/tv/style.css`.
+
 ## Session and library
 
 | Method | Path | Access | Request or response |
@@ -114,3 +118,26 @@ All routes are password-free. Mutations require `X-Requested-With: custom-plex`.
 - `DELETE /api/slideshow/presets/{id}`: delete preset metadata only, returning `204` or `404`.
 
 Create/update bodies contain `name` (1–80 characters, trimmed, no control characters), `album_ids` (up to 500 unique positive integers), and `options`. Album IDs may refer to deleted albums; loading skips them. Options are strings: `interval` (3/5/10/15/30), `effect` (none/fade/slide/zoom), `duration` (300/600/1000/2000), `shuffle` (off/on), `captions` (off/brief/always), and optional `spotify` (empty or canonical `https://open.spotify.com/{playlist|album|track}/{22-character alphanumeric ID}`). Unsupported values return `400`; missing/mistyped fields return `422`. Names need not be unique. Settings do not alter album inclusion flags or store Spotify credentials.
+
+## Cached public movie ratings
+
+Movie list entries include nullable `imdb_rating` (IMDb audience, 1–10) and
+`metascore` (professional critics, 0–100). These are independent of family
+labels and stars. With `OMDB_API_KEY` configured, startup, a successful scan
+and a title change queue background enrichment of new or stale metadata. Only
+exact, unambiguous normalized title/year matches are accepted. Requests are
+bounded and cached in SQLite; successful complete ratings refresh after 30 days,
+partial/missing/ambiguous results after seven days, and transient errors after
+one hour. A temporary provider failure preserves previously verified scores.
+Without a key the app stays fully functional and makes no external lookup.
+
+## Integrated movie player
+
+Desktop and TV/mobile use the same embedded `/cinema-player.js` and
+`/cinema-player.css` controls. Playback stays inside the app (no browser dialog).
+The on-screen overlay disappears after five seconds during playback and returns
+on pointer movement, touch or remote/keyboard input. The timeline is seekable,
+with play/pause, ±10-second seek, mute/volume, and optional native fullscreen.
+Caption and casting controls are shown when supported by the media/browser.
+Playback settings retain restart, video resolution, and per-movie DVD 4:3 squeeze.
+The same authorized media and progress endpoints persist resume positions.

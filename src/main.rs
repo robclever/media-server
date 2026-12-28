@@ -41,7 +41,11 @@ async fn main() -> anyhow::Result<()> {
         anyhow::ensure!(!path.trim().is_empty(), "PHOTO_DIR must not be empty");
         app = app.with_photo_directory(PathBuf::from(path))?;
     }
+    if let Ok(key) = env::var("OMDB_API_KEY") {
+        app = app.with_metadata_key(key);
+    }
     println!("Indexed {} movies", app.scan()?);
+    app.queue_metadata_refresh();
     let address = env::var("APP_BIND").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
     println!("Custom Plex listening on {address}");

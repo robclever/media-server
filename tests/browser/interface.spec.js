@@ -20,7 +20,7 @@ async function expectTooltip(button, text) {
 test('compact controls, descriptions, and movie resume work in a browser', async ({ page, request }) => {
   let albumId;
   try {
-    await page.goto('/');
+    await page.goto('/desktop');
     await page.getByRole('button', { name: /Parents/ }).click();
     await page.getByLabel('Parents password').fill('browser-test-password');
     await page.getByRole('button', { name: 'Unlock collection' }).click();
@@ -36,6 +36,8 @@ test('compact controls, descriptions, and movie resume work in a browser', async
     await movie.getByRole('button', { name: 'Play Browser-Test' }).click();
     const video = page.locator('#video');
     await expect.poll(() => video.evaluate(element => element.readyState)).toBeGreaterThanOrEqual(1);
+    const dimensions = await video.evaluate(element => `${element.videoWidth} × ${element.videoHeight}`);
+    await expect(page.locator('#video-resolution')).toHaveText(`Video resolution: ${dimensions}`);
     const saved = page.waitForResponse(response =>
       response.url().includes('/progress') && response.request().method() === 'POST' && response.status() === 204
     );
@@ -50,6 +52,37 @@ test('compact controls, descriptions, and movie resume work in a browser', async
     await movie.getByRole('button', { name: 'Play Browser-Test' }).click();
     await expect.poll(() => video.evaluate(element => element.currentTime)).toBeGreaterThan(11);
     await page.getByRole('button', { name: 'Close player' }).click();
+
+    const move = movie.getByRole('button', { name: 'Move Browser-Test to folder' });
+    await expectCompact(move);
+    await move.click();
+    const folderName = page.getByLabel('Folder name', { exact: true });
+    await folderName.fill('Weekend episodes');
+    await page.getByRole('button', { name: 'Save folder' }).click();
+    const folder = page.getByRole('button', { name: 'Weekend episodes 1 title' });
+    await expect(folder).toBeVisible();
+    await expect(movie).toHaveCount(0);
+    const folderCard = page.locator('.movie-folder');
+    const uploadFolderCover = folderCard.getByRole('button', { name: /Add or change folder image/ });
+    const imageData = await page.evaluate(() => document.createElement('canvas').toDataURL('image/png').split(',')[1]);
+    const fileChooser = page.waitForEvent('filechooser');
+    await uploadFolderCover.click();
+    await (await fileChooser).setFiles({
+      name: 'folder.png', mimeType: 'image/png', buffer: Buffer.from(imageData, 'base64'),
+    });
+    await expect.poll(() => folder.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+    await page.getByRole('button', { name: 'Scan library' }).click();
+    await expect(page.locator('#status')).toContainText('Library updated');
+    await expect.poll(() => folder.locator('img').evaluate(image => image.naturalWidth)).toBeGreaterThan(0);
+    await folderCard.getByRole('button', { name: /Remove folder image/ }).click();
+    await expect(folder.locator('img')).toHaveCount(0);
+    await folder.click();
+    await expect(movie.getByRole('button', { name: 'Play Browser-Test' })).toBeVisible();
+    await move.click();
+    await folderName.fill('');
+    await page.getByRole('button', { name: 'Save folder' }).click();
+    await expect(movie).toBeVisible();
+    await expect(folder).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Switch profile' }).click();
     await page.getByRole('button', { name: /Photo Album/ }).click();
@@ -106,10 +139,105 @@ test('compact controls, descriptions, and movie resume work in a browser', async
   }
 });
 
+async function openParentsLibrary(page) {
+  await page.goto('/desktop');
+  await page.getByRole('button', { name: /Parents/ }).click();
+  await page.getByLabel('Parents password').fill('browser-test-password');
+  await page.getByRole('button', { name: 'Unlock collection' }).click();
+}
+
+test('DVD squeeze fits 4:3 and remembers each movie across page reloads', async ({ page }) => {
+  await page.route('**/progress', route => route.fulfill({ status: 204 }));
+  await openParentsLibrary(page);
+  const dvd = page.getByRole('button', { name: 'Play Browser-DVD' });
+  const other = page.getByRole('button', { name: 'Play Browser-Test' });
+  const close = page.getByRole('button', { name: 'Close player' });
+  const squeeze = page.getByRole('button', { name: 'Squeeze to 4:3' });
+  const video = page.locator('#video');
+  const resolution = page.locator('#video-resolution');
+  const settings = page.getByRole('button',{name:'Playback settings'});
+  const openSettings = async () => { await settings.click(); await expect(page.locator('#player-settings')).toBeVisible(); };
+
+  await dvd.click();
+  await openSettings();
+  await expect(resolution).toHaveText('Video resolution: 854 × 480');
+  await expect(squeeze).toHaveAttribute('aria-pressed', 'false');
+  await squeeze.click();
+  await expect(squeeze).toHaveAttribute('aria-pressed', 'true');
+  const { width, height } = await video.boundingBox();
+  expect(width / height).toBeCloseTo(4 / 3, 2);
+  await close.click();
+
+  await other.click();
+  await openSettings();
+  await expect(resolution).toHaveText('Video resolution: 320 × 240');
+  await expect(squeeze).toBeHidden();
+  // Simulate the odd-width metadata without requiring an odd-width H.264 fixture.
+  await video.evaluate(element => {
+    Object.defineProperties(element, {
+      videoWidth: { configurable: true, value: 853 },
+      videoHeight: { configurable: true, value: 480 },
+    });
+    element.dispatchEvent(new Event('resize'));
+  });
+  await expect(resolution).toHaveText('Video resolution: 853 × 480');
+  await expect(squeeze).toHaveAttribute('aria-pressed', 'false');
+  await squeeze.click();
+  await expect(squeeze).toHaveAttribute('aria-pressed', 'true');
+
+  await page.reload();
+  await page.getByRole('button', { name: /Parents/ }).click();
+  await dvd.click();
+  await openSettings();
+  await expect(squeeze).toHaveAttribute('aria-pressed', 'true');
+  await squeeze.click();
+  await close.click();
+  await dvd.click();
+  await openSettings();
+  await expect(squeeze).toHaveAttribute('aria-pressed', 'false');
+  await expect(video).not.toHaveClass(/squeezed/);
+  await close.click();
+});
+
+test('movie rating editor saves custom labels and stars and clears them independently', async ({ page }) => {
+  await openParentsLibrary(page);
+  const movie = page.locator('article.movie').filter({ hasText: 'Browser-DVD' });
+  const edit = movie.getByRole('button', { name: 'Edit rating for Browser-DVD' });
+  const label = page.getByLabel('Labels', { exact: true });
+  const stars = page.getByLabel('Rating', { exact: true });
+  const save = page.locator('#rating-dialog').getByRole('button', { name: 'Save', exact: true });
+  const customRating = movie.getByText('Labels: Family favorite', { exact: true });
+  const fourStars = movie.getByRole('img', { name: '4 out of 5 stars' });
+
+  await edit.click();
+  await label.fill('Family favorite');
+  await stars.selectOption('4');
+  await save.click();
+  await expect(customRating).toBeVisible();
+  await expect(fourStars).toHaveText('★★★★☆');
+
+  await page.getByRole('button', { name: 'Scan library' }).click();
+  await expect(page.locator('#status')).toContainText('Library updated');
+  await edit.click();
+  await expect(label).toHaveValue('Family favorite');
+  await expect(stars).toHaveValue('4');
+  await stars.selectOption('0');
+  await save.click();
+  await expect(fourStars).toHaveCount(0);
+  await expect(customRating).toBeVisible();
+
+  await edit.click();
+  await label.fill('');
+  await stars.selectOption('1');
+  await save.click();
+  await expect(customRating).toHaveCount(0);
+  await expect(movie.getByRole('img', { name: '1 out of 5 stars' })).toHaveText('★☆☆☆☆');
+});
+
 test('homepage slideshow selects albums, plays, pauses, wraps, and enters native fullscreen', async ({ page, request }) => {
   const ids = [];
   try {
-    await page.goto('/');
+    await page.goto('/desktop');
     await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
     await expect(page.locator('#slide-status')).toContainText('No photos selected');
     await expect(page.locator('#slide-pause')).toBeDisabled();
@@ -195,7 +323,7 @@ test('homepage slideshow selects albums, plays, pauses, wraps, and enters native
 });
 
 test('slideshow handles load failures, close during loading, and unavailable photos', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/desktop');
   await page.route('**/api/slideshow', route => route.fulfill({ status: 500, body: '' }));
   await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
   await expect(page.locator('#slide-status')).toContainText('Unable to load slideshow');
@@ -225,7 +353,7 @@ test('slideshow timing and effects persist and respect reduced motion', async ({
   await page.route('**/api/photos/90000*/preview', route => route.fulfill({
     contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"><rect width="20" height="10" fill="blue"/></svg>',
   }));
-  await page.goto('/');
+  await page.goto('/desktop');
   await page.clock.install();
   await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
   await expect(page.locator('#slide-status')).toHaveText('1 of 2');
@@ -279,7 +407,7 @@ test('slideshow scroll stays inside the dialog on a short TV viewport', async ({
     contentType: 'image/svg+xml',
     body: '<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360"><rect width="640" height="360" fill="blue"/></svg>',
   }));
-  await page.goto('/');
+  await page.goto('/desktop');
   await page.evaluate(() => window.scrollTo(0, document.body.scrollHeight));
   const pageScrollBefore = await page.evaluate(() => scrollY);
   await page.getByRole('button', { name: 'Play slideshow', exact: true }).click();
@@ -308,7 +436,7 @@ test('shuffle, fullscreen captions, and shared presets work through browser cont
   const spotify = 'https://open.spotify.com/playlist/0123456789012345678901';
   try {
     albumId = (await (await request.post('/api/albums', { headers: requestHeaders, data: { name: 'Preset album' } })).json()).id;
-    await page.goto('/');
+    await page.goto('/desktop');
     await page.evaluate(async id => {
       const canvas = document.createElement('canvas'); canvas.width = 20; canvas.height = 10;
       const blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
@@ -352,7 +480,7 @@ test('shuffle, fullscreen captions, and shared presets work through browser cont
     const second = await browser.newContext();
     try {
       const other = await second.newPage();
-      await other.goto('http://127.0.0.1:18084/');
+      await other.goto('http://127.0.0.1:18084/desktop');
       await other.getByRole('button', { name: 'Play slideshow', exact: true }).click();
       await other.getByText('Albums, presets & music', { exact: true }).click();
       await other.getByLabel('Saved presets').selectOption(String(presetId));
@@ -378,4 +506,59 @@ test('shuffle, fullscreen captions, and shared presets work through browser cont
     if (presetId) await request.delete(`/api/slideshow/presets/${presetId}`, { headers: requestHeaders });
     if (albumId) await request.delete(`/api/albums/${albumId}`, { headers: requestHeaders });
   }
+});
+
+test('remembered Parents login survives a profile switch without giving Baby private folder contents', async ({ page }) => {
+  await page.goto('/desktop');
+  await page.getByRole('button', { name: /Parents/ }).click();
+  await page.getByLabel('Parents password').fill('browser-test-password');
+  const remember = page.getByRole('checkbox', { name: /Remember Parents login/ });
+  await expect(remember).not.toBeChecked();
+  await remember.check();
+  await page.getByRole('button', { name: 'Unlock collection' }).click();
+
+  const folderName = 'Remembered login test folder';
+  const approved = 'Browser-Test';
+  const privateTitle = 'Browser-DVD';
+  const approvedCard = page.locator('article.movie').filter({ hasText: approved });
+  await approvedCard.getByRole('button', { name: 'Add to Baby profile' }).click();
+  await expect(approvedCard.getByRole('button', { name: 'Remove from Baby profile' })).toBeVisible();
+  const catalog = await (await page.request.get('/api/movies')).json();
+  const privateMovie = catalog.find(movie => movie.title === privateTitle);
+
+  for (const title of [approved, privateTitle]) {
+    await page.getByRole('button', { name: `Move ${title} to folder` }).click();
+    await page.getByLabel('Folder name', { exact: true }).fill(folderName);
+    await page.getByRole('button', { name: 'Save folder' }).click();
+  }
+  await expect(page.getByRole('button', { name: `${folderName} 2 titles` })).toBeVisible();
+  await page.getByRole('button', { name: 'Switch profile' }).click();
+  const baby = page.getByRole('button', { name: /Baby/ });
+  await expect(baby).toBeVisible();
+  await page.reload();
+  await baby.click();
+  await page.getByRole('button', { name: `${folderName} 1 title` }).click();
+  await expect(page.getByRole('button', { name: `Play ${approved}` })).toBeVisible();
+  await expect(page.getByRole('button', { name: `Play ${privateTitle}` })).toHaveCount(0);
+  expect((await page.request.get(`/media/${privateMovie.id}`)).status()).toBe(404);
+
+  await page.getByRole('button', { name: 'Switch profile' }).click();
+  await page.getByRole('button', { name: /Parents/ }).click();
+  await expect(page.getByRole('button', { name: `${folderName} 2 titles` })).toBeVisible();
+  for (const movie of catalog.filter(movie => [approved, privateTitle].includes(movie.title))) {
+    const result = await page.request.post(`/api/movies/${movie.id}/folder`, {
+      data: { name: '' }, headers: requestHeaders,
+    });
+    expect(result.status()).toBe(204);
+  }
+  const approvedMovie = catalog.find(movie => movie.title === approved);
+  const revoke = await page.request.post(`/api/movies/${approvedMovie.id}/approval`, {
+    data: { approved: false }, headers: requestHeaders,
+  });
+  expect(revoke.status()).toBe(204);
+
+  await page.getByRole('button', { name: 'Sign out on this device' }).click();
+  await page.getByRole('button', { name: /Parents/ }).click();
+  await expect(page.getByLabel('Parents password')).toBeVisible();
+  await expect(remember).not.toBeChecked();
 });
