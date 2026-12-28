@@ -35,28 +35,59 @@ Rustdoc is the primary code-reference tool for this project. It understands Rust
 | [OMDb API key](https://www.omdbapi.com/apikey.aspx) | Optional, for IMDb audience and Metacritic critic scores | Obtain your own key (free tier subject to provider limits). OMDb supplies IMDb rating and Metascore; no IMDb account, scraping, or IMDb subscription is required. Missing scores never block playback. Movie title/year is sent to OMDb only when configured. |
 | FFmpeg, MakeMKV and an optical drive | Optional, for ripping/converting on another machine | FFmpeg is already included in the Docker image for thumbnails; install the host tools only if you want to use the [ripping scripts](scripts/ripping/README.md) on authorized discs. |
 | Rust toolchain, C compiler, Node.js/npm, Playwright and host FFmpeg | Optional, development only | Needed for native development and browser tests, not the Docker installation. See [development guide](docs/DEVELOPMENT.md). |
-| SSH client/key, Python 3 and remote Docker permissions | Optional, existing Pi updater only | Used by the advanced SSH deployment helper; not needed by the fresh installer. |
+| OpenSSH client/key, Python 3.9+ on the target and remote Docker permissions | Required for workstation-to-server deployment | SSH key authentication, verified host key, and Docker access (optional passwordless sudo for Docker). Not needed for direct-host setup. |
 | Spotify account or compatible remote-playback receiver | Optional, for supported slideshow music/casting | The core movie and photo experience does not require these services/devices. |
 
 **Security:** Baby/Family and Photo Album are accessible to anyone who can reach the server. Parents uses a separate password. This is a private household server; plain HTTP is not suitable for exposure to the public internet.
 
 ## Quick start: new user (recommended)
 
-### Where to run the installer
+### Choose your deployment workflow
 
-Run `scripts/install_family_cinema.py` **on the server host**, from the repository root in a normal host terminal, **not inside a Docker container or the deployed image**. It needs access to the host's Docker engine and creates the container, volumes and configuration itself.
+The primary workflow builds the Linux container on a **workstation** and deploys it over SSH onto a separate Docker host (typically a 64-bit Raspberry Pi). A direct host install is also supported. The installer never runs inside the deployed image.
 
-| Where Family Cinema will run | Where to run the script |
-| --- | --- |
-| Mac or Linux desktop that hosts the server | On that desktop, in Terminal, with Docker running. |
-| Raspberry Pi or another headless Linux server | On the Pi/server itself, using its terminal or an SSH session from your desktop. Clone or copy the repository onto that host first. |
-| TV/projector, phone or another desktop used only for watching | Nowhere on the client. Open the running server's URL in a supported browser. |
+| Workstation / target | Where to run the installer | Support |
+| --- | --- | --- |
+| macOS → Raspberry Pi or Linux server | Mac Terminal, from the source checkout | Primary workflow; Docker Desktop builds the target image. |
+| Linux → Raspberry Pi or Linux server | Linux terminal, from the source checkout | Same Python/SSH workflow. Install Docker, OpenSSH and Python; for cross-architecture builds, configure Docker Buildx/QEMU for the target platform. |
+| Windows → Raspberry Pi or Linux server | WSL2 Linux terminal with Docker Desktop WSL integration | Recommended Windows workflow; use OpenSSH and Python inside WSL. Native Windows orchestration receives Python unit tests, but full Docker/SSH deployment on native Windows is not yet verified. |
+| Mac/Linux desktop or Pi hosting itself | Terminal on the host, direct installation | Alternative; builds/runs the image locally. For a headless Pi, connect over SSH and run there. |
+| Phone, TV/projector, desktop used only for watching | No installer; open the server URL | Any supported HTML5 browser. |
 
-For example, if the Pi is your server, connect from your desktop with `ssh PI_USER@PI_ADDRESS` (substitute your own host and username), then run the checkout and installation commands below **in that Pi SSH session**. Media and persistent volumes reside on the server host, not the computer from which you opened the SSH session.
+#### Option A: Workstation → Raspberry Pi (recommended)
 
-### Install on the selected host
+**On the Pi:** install a 64-bit OS (check `uname -m` reports `aarch64`), Python 3.9+, Docker Engine and Compose, and enable SSH. Mount your movie drive at a stable path if using one. Establish SSH key authentication from the workstation and verify the Pi's SSH host key; ensure the deployment account can run Docker or has passwordless sudo for Docker.
 
-Install Docker and Python, start Docker, then run the installer from a fresh checkout. It creates a standalone installation in a **new** directory, uses unique Docker-managed data and photo volumes, builds the image, prompts for your private Parents password, starts the container, and waits for it to become healthy. It does not change host file ownership or require your own Rust/FFmpeg installation.
+**On the Mac, Linux workstation or WSL2 terminal:** install Python 3.9+, Git, OpenSSH client, Docker/Buildx and start Docker. Check that the workstation can connect to the Pi:
+
+```sh
+ssh PI_USER@PI_ADDRESS
+# Verify Docker on the Pi, then exit to return to the workstation.
+sudo docker info
+sudo docker compose version
+exit
+```
+
+Back **on the workstation**:
+
+```sh
+git clone https://github.com/robclever/media-server.git
+cd media-server
+python3 scripts/install_pi.py \
+  --host PI_USER@PI_ADDRESS --key "$HOME/.ssh/YOUR_PI_KEY" \
+  --directory "~/family-cinema" --media-dir "/path/on/pi/to/movies" \
+  --bind PI_LAN_IP --sudo-docker --omdb
+```
+
+Replace all uppercase placeholders, including `PI_LAN_IP`, and use the actual media path on the Pi. Omit `--media-dir` to create a new empty movie folder, `--omdb` if you don't want ratings, `--sudo-docker` if the SSH account has Docker access without sudo, and `--key` if an SSH agent or default identity is already configured. Use a trusted LAN or tailnet IP for `--bind`; the default is loopback only.
+
+The script detects the target architecture (ARM64 or AMD64), builds that Linux image **on the workstation**, transfers it to the target Docker engine over encrypted SSH, and creates a brand-new named Docker project, persistent database/photo volumes and configuration on the target. It prompts for the Parents password and optional OMDb key on the workstation without displaying them or putting them in shell history. No source compilation, personal paths, registry account or host FFmpeg installation is required on the Pi. Existing deployment folders are never overwritten.
+
+After completion, open `http://PI_LAN_IP:8080/` on the TV/phone and `http://PI_LAN_IP:8080/desktop` for management. The media and data reside on the Pi, not the workstation.
+
+#### Option B: Direct-host installation (alternative)
+
+Run the following **on the host that will serve Family Cinema**, in a normal terminal. If installing directly on a headless Pi, SSH into the Pi first. Install Docker and Python, start Docker, then:
 
 ```sh
 git clone https://github.com/robclever/media-server.git
@@ -64,7 +95,7 @@ cd media-server
 python3 scripts/install_family_cinema.py
 ```
 
-By default, open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) and put your movies in `~/family-cinema/media`. On the server, the desktop management interface is at `/desktop`. Sign in as Parents, scan the library and approve the movies you want Family to see.
+Add `--sudo-docker` if that host requires passwordless sudo for Docker. By default, open [http://127.0.0.1:8080/](http://127.0.0.1:8080/) and put your movies in `~/family-cinema/media` on the server. Sign in through `/desktop`, scan the library, and approve Family titles. Choose an explicit trusted LAN/Tailscale bind if other devices must access the server.
 
 ### Customize the installation
 
@@ -78,23 +109,31 @@ python3 scripts/install_family_cinema.py \
 - `--port`: choose a free port (default 8080).
 - `--bind`: defaults to `127.0.0.1` so only the host can connect. To allow trusted devices on your home LAN, explicitly choose `--bind 0.0.0.0` or your host's LAN address and restrict inbound access with the host firewall. Visit `http://HOST_LAN_IP:8080/` from the TV or phone.
 - `--omdb`: privately prompts for your own optional OMDb key; stored in the new installation's private `.env` and never in Git. Leave disabled to avoid external lookups.
-- `--image`: use a specific published or locally built compatible image instead of building source. Use an actual available version tag or digest, not a placeholder. Authenticate with the registry first if required.
+- `--image`: direct installer accepts a specific compatible published or locally built image; the SSH installer accepts a compatible **local workstation image** and checks its architecture before transferring. Use an actual available version tag or digest, not a placeholder. Authenticate with the registry first if required. For the SSH installer, all directory and network options refer to the target, not the workstation.
 
 **Tailscale setup (optional):** follow the official Tailscale installation steps on your host and authorized clients, sign them into your tailnet, and check the server address with `tailscale ip -4` where the CLI is available. On Linux/Pi, select the server's Tailscale IP using `--bind SERVER_TAILSCALE_IP` if the address is available to Docker. On Docker Desktop or other configurations where a dedicated Tailscale bind is unsupported, use a host bind that your firewall restricts to the trusted LAN/tailnet. Open `http://SERVER_TAILSCALE_IP:8080/` from an authorized client. Never forward the port on your router. Configure your own tailnet access rules; the installer does not create an account or change network/firewall settings.
 
 ### Verify the deployment
 
-Run a completely disposable installation **from the repository root on a Docker-capable host**, not from inside the application image. Use your development desktop to verify the installer before deploying, or the actual target Pi/Linux host to verify that architecture and Docker configuration. The test is independent of the real deployment and can be run before installation.
+For the primary workstation-to-Pi workflow, run this **on the workstation**:
+
+```sh
+python3 scripts/install_pi.py --host PI_USER@PI_ADDRESS --key "$HOME/.ssh/YOUR_PI_KEY" --sudo-docker --test
+```
+
+This builds on the workstation, transfers the image over SSH, verifies a disposable deployment on the Pi and removes the test project. It deliberately uses a free loopback port and never uses your real household database, media, credentials or port.
+
+For a direct-host installation, run the following **from the repository root on a Docker-capable host**, not inside the image:
 
 ```sh
 python3 scripts/install_family_cinema.py --test
 ```
 
-The test builds the image (or accepts `--image IMAGE`), chooses an unused loopback port, generates a silent video fixture inside Docker, sets a random password, and checks health, Family and Parents authorization, movie scan/approval, playback byte ranges, seeking, covers, photos, storage, persistence through container recreation, and the paired-volume backup procedure. It removes only its own test containers, volumes and locally built test image. It never uses your household's movie library or passwords, and does not exercise the external IMDb or Tailscale services. The fresh-install and backup tests passed locally on Docker Desktop on macOS; the CI workflow also runs the deployment test on native Linux AMD64 and ARM64 runners.
+The test builds the image (or accepts `--image IMAGE`), chooses an unused loopback port, generates a silent video fixture inside Docker, sets a random password, and checks health, Family and Parents authorization, movie scan/approval, playback byte ranges, seeking, covers, photos, storage, persistence through container recreation, and the paired-volume backup procedure. It removes only its own test containers, volumes and locally built test image. It never uses your household's movie library or passwords, and does not exercise the external IMDb or Tailscale services. The fresh-install and backup tests passed on Docker Desktop on macOS and on a physical ARM64 Raspberry Pi deployed over SSH from a Mac. CI includes Python installer unit tests on macOS, Windows and Linux, and both direct and SSH loopback deployment tests on native Linux AMD64 and ARM64 runners. These tests do not establish that a native Windows Docker environment can run an ARM64 Linux container; full Windows deployment should use WSL2 with Docker Desktop and still needs a real-host test.
 
 ### Manage your new installation
 
-Run these commands in the host terminal (or SSH session) on the machine that runs the server, from the **installation directory**, not the source checkout or container.
+Run these commands in the host terminal (or SSH session) on the machine that runs the server, from the **installation directory**, not the source checkout or container. If you deployed from the Mac, SSH into the Pi first. Prefix Docker commands with `sudo` if you installed with `--sudo-docker`.
 
 ```sh
 cd "$HOME/family-cinema"
@@ -116,7 +155,16 @@ docker compose up -d --wait
 
 Keep the archive and installation configuration private. Use `docker volume ls` to identify the uniquely named `_data` and `_photos` volumes.
 
-For alternative manual bind-mount or source-development setups, see the instructions below. The older Pi deployment helper is for an existing installation, not new-user setup.
+For alternative manual bind-mount or source-development setups, see the instructions below. The older `deploy_pi.py` updater is for legacy bind-mounted installations; do not run it against a new named-volume installation.
+
+To update a new SSH-installed server without compiling on the Pi, build and transfer a **new version tag** from the workstation (ARM64 example):
+
+```sh
+docker build --platform linux/arm64 -t family-cinema:next .
+docker save family-cinema:next | ssh PI_USER@PI_ADDRESS sudo -n docker load
+```
+
+Then SSH into the Pi, stop the server and create the paired-volume backup above. In its generated `compose.yaml`, change only the app's `image` value to `family-cinema:next`, retaining the original configuration, project name and volumes. Start with `sudo docker compose up -d --no-build --pull never --wait` (omit sudo if not needed). Keep the previous image and backup until the new service is verified; if a release has a database migration, restore a matching backup before rolling back. This is the manual upgrade workflow for the new installation layout; the first-install script intentionally refuses to overwrite it.
 
 ## What works
 

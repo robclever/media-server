@@ -15,6 +15,7 @@ import tarfile
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
+DOCKER = ("docker",)
 
 
 def run(*args, **kwargs):
@@ -22,11 +23,21 @@ def run(*args, **kwargs):
     return subprocess.run(args, check=True, **kwargs)
 
 
+def configure_docker(sudo=False):
+    """Support Raspberry Pi hosts whose Docker access requires passwordless sudo."""
+    global DOCKER
+    DOCKER = ("sudo", "-n", "docker") if sudo else ("docker",)
+
+
+def docker(*args, **kwargs):
+    return run(*DOCKER, *args, **kwargs)
+
+
 def clean_env():
     """Do not inherit any other Compose project's configuration or API key."""
     return {
         k: v for k, v in os.environ.items()
-        if not k.startswith("COMPOSE_") and k not in ("OMDB_API_KEY", "PORT")
+        if not k.startswith("COMPOSE_") and k not in ("OMDB_API_KEY", "PORT", "CINEMA_DOCKER_SUDO")
     }
 
 
@@ -81,7 +92,7 @@ def write_new(path, body, mode=0o600):
 
 def compose(directory, *args, **kwargs):
     return run(
-        "docker", "compose", "--project-directory", str(directory),
+        *DOCKER, "compose", "--project-directory", str(directory),
         "-f", str(directory / "compose.yaml"), "--env-file", str(directory / ".env"),
         *args, env=clean_env(), **kwargs,
     )
@@ -108,14 +119,14 @@ def install(directory, media, port, bind_ip, password, image=None, omdb_key="", 
     write_new(directory / "compose.yaml", json.dumps(config, indent=2) + "\n")
     try:
         if build_image:
-            run("docker", "build", "-t", image, str(ROOT))
-        elif subprocess.run(("docker", "image", "inspect", image), stdout=subprocess.DEVNULL,
+            docker("build", "-t", image, str(ROOT))
+        elif subprocess.run((*DOCKER, "image", "inspect", image), stdout=subprocess.DEVNULL,
                             stderr=subprocess.DEVNULL).returncode:
-            run("docker", "pull", image)
+            docker("pull", image)
         if test:
             # Silent generated color clip only; no host FFmpeg or personal media needed.
             with (media / "sample.mp4").open("wb") as fixture:
-                run("docker", "run", "--rm", "--network", "none", "--entrypoint", "ffmpeg", image,
+                docker("run", "--rm", "--network", "none", "--entrypoint", "ffmpeg", image,
                     "-loglevel", "error", "-f", "lavfi", "-i", "color=c=blue:s=320x240:d=20",
                     "-c:v", "libx264", "-pix_fmt", "yuv420p", "-movflags",
                     "frag_keyframe+empty_moov", "-f", "mp4", "pipe:1", stdout=fixture)
@@ -123,8 +134,8 @@ def install(directory, media, port, bind_ip, password, image=None, omdb_key="", 
         # their ownership to the application's unprivileged UID/GID. No sudo or
         # changes to ownership of host directories are needed.
         compose(directory, "create", "--no-build", "--pull", "never")
-        run(
-            "docker", "run", "--rm", "--network", "none", "--read-only", "--user", "0:0",
+        docker(
+            "run", "--rm", "--network", "none", "--read-only", "--user", "0:0",
             "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "FOWNER",
             "--mount", f"type=volume,source={project}_data,target=/data",
             "--mount", f"type=volume,source={project}_photos,target=/photos",
@@ -136,7 +147,7 @@ def install(directory, media, port, bind_ip, password, image=None, omdb_key="", 
         compose(directory, "up", "-d", "--no-build", "--pull", "never", "--wait", "--wait-timeout", "120")
         base = f"http://127.0.0.1:{port}"
         if test:
-            env = dict(clean_env(), PORT=str(port))
+            env = dict(clean_env(), PORT=str(port), CINEMA_DOCKER_SUDO="1" if DOCKER[0] == "sudo" else "0")
             run(sys.executable, str(ROOT / "scripts/smoke.py"), base, env=env, cwd=directory)
             run(sys.executable, str(ROOT / "scripts/container_check.py"), "--existing-password-stdin",
                 env=env, cwd=directory, input=password + "\n", text=True)
@@ -166,7 +177,7 @@ def install(directory, media, port, bind_ip, password, image=None, omdb_key="", 
                 compose(directory, "down", "--volumes", "--remove-orphans")
             finally:
                 if build_image:
-                    subprocess.run(("docker", "image", "rm", image), check=False)
+                    subprocess.run((*DOCKER, "image", "rm", image), check=False)
 
 
 def main():
@@ -178,6 +189,7 @@ def main():
     parser.add_argument("--bind", default="127.0.0.1", help="Host IP; default is local-only. Use 0.0.0.0 for trusted LAN.")
     parser.add_argument("--image", help="Use a specific published or already-built image instead of building source.")
     parser.add_argument("--omdb", action="store_true", help="Prompt privately for an optional OMDb API key.")
+    parser.add_argument("--sudo-docker", action="store_true", help="Use sudo -n docker on hosts requiring it.")
     parser.add_argument("--test", action="store_true", help="Install, fully verify, and remove a disposable deployment.")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
@@ -189,8 +201,9 @@ def main():
     if args.test and (args.media_dir is not None or args.omdb or bind != "127.0.0.1"):
         parser.error("--test always uses isolated synthetic media, no OMDb key, and loopback")
     try:
-        run("docker", "info", stdout=subprocess.DEVNULL)
-        run("docker", "compose", "version", stdout=subprocess.DEVNULL)
+        configure_docker(args.sudo_docker)
+        docker("info", stdout=subprocess.DEVNULL)
+        docker("compose", "version", stdout=subprocess.DEVNULL)
         if args.test:
             with tempfile.TemporaryDirectory(prefix="family-cinema-test-") as temp:
                 install(Path(temp) / "install", None, open_port(), "127.0.0.1",

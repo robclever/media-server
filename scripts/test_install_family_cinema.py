@@ -1,7 +1,7 @@
 """Unit tests for portable, isolated installation configuration."""
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -11,7 +11,7 @@ from install_family_cinema import clean_env, compose_config, install, password_v
 
 class InstallTests(unittest.TestCase):
     def test_no_personal_paths_or_credentials_and_secure_defaults(self):
-        config = compose_config("family-cinema-example", "cinema:local", Path("/new user/Movies"), "127.0.0.1", 8089)
+        config = compose_config("family-cinema-example", "cinema:local", PurePosixPath("/new user/Movies"), "127.0.0.1", 8089)
         app = config["services"]["app"]
         self.assertEqual(app["ports"], [{"target": 8080, "published": "8089", "host_ip": "127.0.0.1"}])
         self.assertEqual(app["volumes"][0]["source"], "/new user/Movies")
@@ -24,7 +24,7 @@ class InstallTests(unittest.TestCase):
         self.assertNotIn("192.168.", json.dumps(config))
 
     def test_media_dollar_sign_escaped_for_compose(self):
-        config = compose_config("family-cinema-example", "cinema:local", Path("/media/$family"), "0.0.0.0", 8080)
+        config = compose_config("family-cinema-example", "cinema:local", PurePosixPath("/media/$family"), "0.0.0.0", 8080)
         self.assertEqual(config["services"]["app"]["volumes"][0]["source"], "/media/$$family")
 
     def test_environment_isolation(self):
@@ -62,7 +62,8 @@ class InstallTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / ".env"
             write_new(file, "OMDB_API_KEY=example\n")
-            self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+            if os.name != "nt":
+                self.assertEqual(file.stat().st_mode & 0o777, 0o600)
             with self.assertRaises(FileExistsError):
                 write_new(file, "changed")
             self.assertEqual(file.read_text(), "OMDB_API_KEY=example\n")
