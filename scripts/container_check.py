@@ -7,13 +7,22 @@ import json
 import os
 import subprocess
 import struct
+import sys
 import zlib
 import urllib.error
 import urllib.request
 
 base = 'http://127.0.0.1:' + os.environ.get('PORT', '8080')
-password = 'disposable-ci-password-2026'
-subprocess.run(['docker', 'compose', 'exec', '-T', 'app', 'custom-plex', 'set-password', '--stdin'], input=password+'\n', text=True, check=True)
+docker = ['sudo', '-n', 'docker'] if os.environ.get('CINEMA_DOCKER_SUDO') == '1' else ['docker']
+if sys.argv[1:] == ['--existing-password-stdin']:
+    # The fresh installer already set a random password; verify it without resetting.
+    password = sys.stdin.readline().rstrip('\r\n')
+    assert len(password) >= 12
+elif not sys.argv[1:]:
+    password = 'disposable-ci-password-2026'
+    subprocess.run([*docker, 'compose', 'exec', '-T', 'app', 'custom-plex', 'set-password', '--stdin'], input=password+'\n', text=True, check=True)
+else:
+    raise SystemExit('Usage: container_check.py [--existing-password-stdin]')
 jar = http.cookiejar.CookieJar()
 parent = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
@@ -77,7 +86,7 @@ storage = json.loads(request('/api/storage'))
 assert storage['total'] > 0 and storage['available'] <= storage['total'] and storage['volumes']
 assert storage['managed'] >= 0 and storage['locations']
 
-subprocess.run(['docker', 'compose', 'up', '-d', '--no-build', '--pull', 'never', '--force-recreate', '--wait'], check=True)
+subprocess.run([*docker, 'compose', 'up', '-d', '--no-build', '--pull', 'never', '--force-recreate', '--wait'], check=True)
 assert request(original_url) == png, 'Photo original did not persist'
 albums = json.loads(request('/api/albums'))
 assert any(a['id'] == destination['id'] and a['name'] == 'Moved photos' and a['count'] == 1 for a in albums), 'Album management did not persist'
