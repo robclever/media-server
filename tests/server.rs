@@ -1046,8 +1046,8 @@ async fn public_scores_are_cached_per_movie_title_and_respect_catalog_visibility
     let private = before.iter().find(|m| m.title == "Private").unwrap();
     assert!(family.imdb_rating.is_none() && family.metascore.is_none());
     let db = rusqlite::Connection::open(tmp.path().join("data/library.sqlite3")).unwrap();
-    db.execute("INSERT INTO movie_metadata VALUES (?1,'Family','tt1234567',8.2,NULL,1,9999999999,'matched')",[family.id]).unwrap();
-    db.execute("INSERT INTO movie_metadata VALUES (?1,'Private','tt1234568',7.4,81,1,9999999999,'matched')",[private.id]).unwrap();
+    db.execute("INSERT INTO movie_metadata(movie_id,title,imdb_id,imdb_rating,metascore,checked_at,retry_after,status) VALUES (?1,'Family','tt1234567',8.2,NULL,1,9999999999,'matched')",[family.id]).unwrap();
+    db.execute("INSERT INTO movie_metadata(movie_id,title,imdb_id,imdb_rating,metascore,checked_at,retry_after,status) VALUES (?1,'Private','tt1234568',7.4,81,1,9999999999,'matched')",[private.id]).unwrap();
     db.execute("UPDATE movies SET approved=1 WHERE id=?1", [family.id])
         .unwrap();
     let public = list(&app, "").await;
