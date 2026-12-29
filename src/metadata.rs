@@ -13,10 +13,11 @@ const SUCCESS_TTL: i64 = 30 * DAY;
 const MISSING_TTL: i64 = 7 * DAY;
 const ERROR_TTL: i64 = 3600;
 const BATCH_LIMIT: i64 = 100;
-const MATCHER_VERSION: i64 = 2;
+const MATCHER_VERSION: i64 = 3;
 const MAX_SEARCH_PAGES: usize = 10;
 const REQUEST_BUDGET: usize = 600;
 const DIRECT_RUNTIME_TOLERANCE: u32 = 1;
+const MAX_DIRECT_RIVALS: usize = 20;
 
 pub(crate) fn initialize(db: &Connection) -> rusqlite::Result<()> {
     db.execute_batch(
@@ -521,7 +522,7 @@ fn direct_fallback(
             .into_iter()
             .filter(|c| c.id != id && normalize(&c.title) == normalize(found_title))
             .collect();
-        if rivals.len() > 5 {
+        if rivals.len() > MAX_DIRECT_RIVALS {
             continue;
         }
         let mut conflict = false;
@@ -1156,6 +1157,40 @@ mod tests {
         };
         assert_eq!(run(102), Outcome::Ambiguous);
         assert_eq!(result_id(run(0)).as_deref(), Some("tt1234567"));
+    }
+
+    #[test]
+    fn direct_lookup_checks_many_same_name_shorts_and_rejects_close_feature() {
+        // Search results can include numerous unrelated shorts using the
+        // same title. Do not reject a feature only because it is popular.
+        let run = |close_rival: bool| {
+            lookup(
+                |fields| {
+                    if fields.contains(&("t", "AVATAR")) || fields.contains(&("i", "tt0499549")) {
+                        return Ok(with_runtime("tt0499549", "Avatar", "2009", 162));
+                    }
+                    if let Some((_, id)) = fields.iter().find(|(k, _)| *k == "i") {
+                        let minutes = if close_rival && *id == "tt1234506" {
+                            161
+                        } else {
+                            10
+                        };
+                        return Ok(with_runtime(id, "Avatar", "2020", minutes));
+                    }
+                    let mut entries = vec![entry("Avatar", "2009", "tt0499549")];
+                    for n in 1..=6 {
+                        entries.push(entry("Avatar", "2020", &format!("tt123450{n}")));
+                    }
+                    Ok(search(entries))
+                },
+                "AVATAR",
+                None,
+                Some(162),
+            )
+            .unwrap()
+        };
+        assert_eq!(result_id(run(false)).as_deref(), Some("tt0499549"));
+        assert_eq!(run(true), Outcome::Ambiguous);
     }
 
     #[test]
